@@ -334,7 +334,8 @@ function renderBody(content) {
 const NOTICE_TEXT = {
   registered: '注册成功，欢迎来到墨页。',
   login: '登录成功，开始记录你的想法吧。',
-  logout: '已注销登录，期待下次再见。',
+  logout: '已登出，期待下次再见。',
+  accountDeleted: '账号已注销，相关数据已永久删除。',
   created: '文章已发布。',
   updated: '文章已更新。',
   deleted: '文章已删除。',
@@ -358,9 +359,10 @@ function navHtml(ctx, active) {
   const user = currentUser(ctx);
   const accountMenu = user
     ? `<span class="user-chip" title="当前用户">${escapeHtml(user.username)}</span>
+       <a class="${active === 'account' ? 'active' : ''}" href="/account">账号</a>
        <form class="inline-form" method="post" action="/logout">
          ${csrfInput(ctx)}
-         <button class="link-button" type="submit">注销</button>
+         <button class="link-button" type="submit">登出</button>
        </form>`
     : `<a class="${active === 'login' ? 'active' : ''}" href="/login">登录</a>
        <a class="button button-small" href="/register">注册</a>`;
@@ -519,6 +521,61 @@ function renderHome({ list, ctx, url, query }) {
       </section>
 
       <div class="post-grid">${cards}</div>`,
+  });
+}
+
+function renderAccount(ctx, url, errors = [], values = {}) {
+  const user = currentUser(ctx);
+  if (!user) return '';
+
+  const postCount = posts.filter((post) => post.authorId === user.id).length;
+  const commentCount = comments.filter((comment) => comment.authorId === user.id).length;
+  const likeCount = likes.filter((like) => like.userId === user.id).length;
+  const initial = String(user.username).trim().charAt(0).toUpperCase() || '?';
+
+  return layout({
+    title: '账号',
+    ctx,
+    url,
+    active: 'account',
+    content: `
+      <section class="form-shell account-shell">
+        <div class="form-heading">
+          <span class="eyebrow">ACCOUNT</span>
+          <h1>账号设置</h1>
+          <p>查看账号信息，或永久注销账号。登出只是离开，注销会销毁账号。</p>
+        </div>
+
+        <div class="account-card">
+          <div class="account-avatar" aria-hidden="true">${escapeHtml(initial)}</div>
+          <div class="account-info">
+            <strong>${escapeHtml(user.username)}</strong>
+            <span>${escapeHtml(user.email)}</span>
+            <span>注册于 ${escapeHtml(formatDate(user.createdAt))}</span>
+          </div>
+          <div class="account-stats">
+            <div><b>${postCount}</b><span>篇文章</span></div>
+            <div><b>${commentCount}</b><span>条评论</span></div>
+            <div><b>${likeCount}</b><span>次点赞</span></div>
+          </div>
+        </div>
+
+        <div class="danger-zone">
+          <div class="danger-intro">
+            <h2>注销账号</h2>
+            <p>注销账号会永久删除你的账号，以及你发布过的文章、评论和点赞记录，此操作无法恢复。</p>
+          </div>
+          ${errorsHtml(errors)}
+          <form class="stack-form" method="post" action="/account/delete" onsubmit="return confirm('确定永久注销账号吗？此操作无法恢复。');">
+            ${csrfInput(ctx)}
+            <label class="field">
+              <span>请输入用户名 <strong>${escapeHtml(user.username)}</strong> 以确认</span>
+              <input name="confirm" type="text" required autocomplete="off" value="${escapeHtml(values.confirm || '')}" placeholder="${escapeHtml(user.username)}">
+            </label>
+            <button class="button button-danger" type="submit">永久注销账号</button>
+          </form>
+        </div>
+      </section>`,
   });
 }
 
@@ -890,6 +947,38 @@ async function handleRequest(req, res) {
     ctx.session = createSession();
     ctx.setCookie = true;
     return redirect(res, '/?notice=logout', ctx);
+  }
+
+  if (method === 'GET' && pathname === '/account') {
+    const user = requireLogin(ctx, res, url, '登录后才能查看账号信息。');
+    if (!user) return;
+    return sendHtml(res, 200, renderAccount(ctx, url), ctx);
+  }
+
+  if (method === 'POST' && pathname === '/account/delete') {
+    const user = requireLogin(ctx, res, url, '登录后才能注销账号。');
+    if (!user) return;
+
+    const confirm = String(body.confirm || '').trim();
+    if (confirm !== user.username) {
+      return sendHtml(res, 400, renderAccount(ctx, url, ['确认用户名不正确，账号未被注销。'], body), ctx);
+    }
+
+    const ownPostIds = new Set(posts.filter((post) => post.authorId === user.id).map((post) => post.id));
+
+    users = users.filter((item) => item.id !== user.id);
+    posts = posts.filter((item) => item.authorId !== user.id);
+    comments = comments.filter((item) => item.authorId !== user.id && !ownPostIds.has(item.postId));
+    likes = likes.filter((item) => item.userId !== user.id && !ownPostIds.has(item.postId));
+
+    persistUsers();
+    persistPosts();
+    persistComments();
+    persistLikes();
+
+    ctx.session = createSession();
+    ctx.setCookie = true;
+    return redirect(res, '/?notice=accountDeleted', ctx);
   }
 
   if (method === 'GET' && pathname === '/posts/new') {
