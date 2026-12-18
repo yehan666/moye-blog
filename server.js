@@ -82,6 +82,23 @@ function escapeHtml(value = '') {
     .replace(/'/g, '&#39;');
 }
 
+function initialFor(name = '') {
+  return String(name).trim().charAt(0).toUpperCase() || '?';
+}
+
+function avatarImageHtml(user, fallbackText) {
+  if (user && user.avatar) {
+    return `<img src="${escapeHtml(user.avatar)}" alt="${escapeHtml(user.username || fallbackText || '用户')}">`;
+  }
+  return escapeHtml(fallbackText || '?');
+}
+
+function identityAvatarHtml(userId, fallbackName, className) {
+  const account = findUserById(userId);
+  const name = account ? account.username : (fallbackName || '未知用户');
+  return `<span class="${className}" title="${escapeHtml(name)}">${avatarImageHtml(account, initialFor(name))}</span>`;
+}
+
 function parseCookies(header = '') {
   const cookies = {};
   for (const part of String(header).split(';')) {
@@ -365,7 +382,10 @@ const NOTICE_TEXT = {
 function noticeHtml(url) {
   const key = url && url.searchParams ? url.searchParams.get('notice') : '';
   const text = NOTICE_TEXT[key];
-  return text ? `<div class="notice" role="status">${escapeHtml(text)}</div>` : '';
+  return text ? `<div class="notice" role="status">
+    <span>${escapeHtml(text)}</span>
+    <button class="notice-close" type="button" aria-label="关闭提示" data-notice-close>×</button>
+  </div>` : '';
 }
 
 function csrfInput(ctx) {
@@ -374,11 +394,7 @@ function csrfInput(ctx) {
 
 function navHtml(ctx, active) {
   const user = currentUser(ctx);
-  const identityChip = user
-    ? (user.avatar
-      ? `<img src="${escapeHtml(user.avatar)}" alt="${escapeHtml(user.username)}">`
-      : escapeHtml(user.username))
-    : '';
+  const identityChip = user ? avatarImageHtml(user, user.username) : '';
   const accountMenu = user
     ? `<span class="user-chip ${user.avatar ? 'user-chip-avatar' : ''}" title="当前用户">${identityChip}</span>
        <a class="${active === 'account' ? 'active' : ''}" href="/account">账号</a>
@@ -423,7 +439,6 @@ function layout({ title = '墨页', content = '', ctx, url, active = 'home' }) {
   <footer class="site-footer">
     <div class="container footer-inner">
       <span>墨页 · 把想法留在纸上</span>
-      <span>本地运行 · Node.js 零依赖</span>
     </div>
   </footer>
 </body>
@@ -443,7 +458,6 @@ function postCardHtml(post, ctx, index = 0) {
   const owner = user && user.id === post.authorId;
   const postUrl = `/posts/${encodeURIComponent(post.id)}`;
   const authorName = post.authorName || '未知作者';
-  const initial = String(authorName).trim().charAt(0).toUpperCase() || '?';
   const number = String(index + 1).padStart(2, '0');
 
   return `<article class="post-card">
@@ -462,7 +476,7 @@ function postCardHtml(post, ctx, index = 0) {
     </div>
     <div class="card-bottom">
       <span class="author-chip">
-        <span class="author-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
+        ${identityAvatarHtml(post.authorId, authorName, 'author-avatar')}
         <span class="byline">${escapeHtml(authorName)}</span>
       </span>
       <div class="card-actions">
@@ -553,10 +567,7 @@ function renderAccount(ctx, url, errors = []) {
   const postCount = posts.filter((post) => post.authorId === user.id).length;
   const commentCount = comments.filter((comment) => comment.authorId === user.id).length;
   const likeCount = likes.filter((like) => like.userId === user.id).length;
-  const initial = String(user.username).trim().charAt(0).toUpperCase() || '?';
-  const avatarHtml = user.avatar
-    ? `<img src="${escapeHtml(user.avatar)}" alt="${escapeHtml(user.username)} 的头像">`
-    : escapeHtml(initial);
+  const avatarHtml = avatarImageHtml(user, initialFor(user.username));
 
   return layout({
     title: '账号',
@@ -711,10 +722,9 @@ function renderEditor(ctx, url, post = null, errors = [], values = {}) {
 function commentHtml(comment, ctx, post) {
   const user = currentUser(ctx);
   const canDelete = user && (user.id === comment.authorId || user.id === post.authorId);
-  const initial = String(comment.authorName || '?').trim().charAt(0).toUpperCase() || '?';
 
   return `<li class="comment-item">
-    <div class="comment-avatar" aria-hidden="true">${escapeHtml(initial)}</div>
+    ${identityAvatarHtml(comment.authorId, comment.authorName || '未知用户', 'comment-avatar')}
     <div class="comment-content">
       <div class="comment-meta">
         <strong>${escapeHtml(comment.authorName || '未知用户')}</strong>
@@ -734,14 +744,13 @@ function renderComments(post, ctx, errors = [], values = {}) {
   const list = commentsForPost(post.id);
   const postUrl = `/posts/${encodeURIComponent(post.id)}`;
   const commentValue = values.content || '';
-  const initial = String(user ? user.username : '?').trim().charAt(0).toUpperCase() || '?';
 
   const form = user
     ? `${errorsHtml(errors)}
        <form class="comment-composer" method="post" action="${postUrl}/comments">
          ${csrfInput(ctx)}
          <div class="composer-head">
-           <span class="composer-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
+           ${identityAvatarHtml(user.id, user.username, 'composer-avatar')}
            <div class="composer-identity">
              <strong>${escapeHtml(user.username)}</strong>
              <span>以当前身份发表评论</span>
@@ -806,7 +815,7 @@ function renderPostPage(post, ctx, url, commentErrors = [], commentValues = {}) 
           <span class="tag">随笔</span>
           <h1>${escapeHtml(post.title)}</h1>
           <div class="article-meta">
-            <span>${escapeHtml(post.authorName || '未知作者')}</span>
+            <span class="article-author">${identityAvatarHtml(post.authorId, post.authorName || '未知作者', 'article-author-avatar')}<span>${escapeHtml(post.authorName || '未知作者')}</span></span>
             <span class="dot">·</span>
             <time datetime="${escapeHtml(post.createdAt)}">${escapeHtml(formatDate(post.createdAt))}</time>
             ${updated ? `<span class="dot">·</span><span>更新于 ${escapeHtml(formatDate(post.updatedAt))}</span>` : ''}
