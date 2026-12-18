@@ -20,7 +20,7 @@ const CSS_VERSION = fs.statSync(CSS_FILE).mtimeMs;
 const JS_VERSION = fs.statSync(JS_FILE).mtimeMs;
 
 const SESSION_MAX_AGE = 1000 * 60 * 60 * 24 * 7;
-const MAX_BODY_SIZE = 1024 * 1024;
+const MAX_BODY_SIZE = 8 * 1024 * 1024;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -213,6 +213,22 @@ function verifyPassword(password, user) {
   }
 }
 
+function isAllowedAvatar(mime, buffer) {
+  if (mime === 'png') {
+    return buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  }
+  if (mime === 'jpeg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mime === 'gif') {
+    return ['GIF87a', 'GIF89a'].includes(buffer.subarray(0, 6).toString('ascii'));
+  }
+  if (mime === 'webp') {
+    return buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+  }
+  return false;
+}
+
 function findUserById(id) {
   return users.find((user) => user.id === id) || null;
 }
@@ -335,6 +351,7 @@ const NOTICE_TEXT = {
   registered: '注册成功，欢迎来到墨页。',
   login: '登录成功，开始记录你的想法吧。',
   logout: '已登出，期待下次再见。',
+  avatarUpdated: '头像已更新。',
   accountDeleted: '账号已注销，相关数据已永久删除。',
   created: '文章已发布。',
   updated: '文章已更新。',
@@ -357,8 +374,13 @@ function csrfInput(ctx) {
 
 function navHtml(ctx, active) {
   const user = currentUser(ctx);
+  const identityChip = user
+    ? (user.avatar
+      ? `<img src="${escapeHtml(user.avatar)}" alt="${escapeHtml(user.username)}">`
+      : escapeHtml(user.username))
+    : '';
   const accountMenu = user
-    ? `<span class="user-chip" title="当前用户">${escapeHtml(user.username)}</span>
+    ? `<span class="user-chip ${user.avatar ? 'user-chip-avatar' : ''}" title="当前用户">${identityChip}</span>
        <a class="${active === 'account' ? 'active' : ''}" href="/account">账号</a>
        <form class="inline-form" method="post" action="/logout">
          ${csrfInput(ctx)}
@@ -524,7 +546,7 @@ function renderHome({ list, ctx, url, query }) {
   });
 }
 
-function renderAccount(ctx, url, errors = [], values = {}) {
+function renderAccount(ctx, url, errors = []) {
   const user = currentUser(ctx);
   if (!user) return '';
 
@@ -532,6 +554,9 @@ function renderAccount(ctx, url, errors = [], values = {}) {
   const commentCount = comments.filter((comment) => comment.authorId === user.id).length;
   const likeCount = likes.filter((like) => like.userId === user.id).length;
   const initial = String(user.username).trim().charAt(0).toUpperCase() || '?';
+  const avatarHtml = user.avatar
+    ? `<img src="${escapeHtml(user.avatar)}" alt="${escapeHtml(user.username)} 的头像">`
+    : escapeHtml(initial);
 
   return layout({
     title: '账号',
@@ -543,13 +568,27 @@ function renderAccount(ctx, url, errors = [], values = {}) {
         <div class="form-heading">
           <span class="eyebrow">ACCOUNT</span>
           <h1>账号设置</h1>
-          <p>查看账号信息，或永久注销账号。登出只是离开，注销会销毁账号。</p>
+          <p>查看账号信息，或永久注销账号。</p>
         </div>
 
+        ${errorsHtml(errors)}
+
         <div class="account-card">
-          <div class="account-avatar" aria-hidden="true">${escapeHtml(initial)}</div>
+          <div class="account-avatar">${avatarHtml}</div>
           <div class="account-info">
-            <strong>${escapeHtml(user.username)}</strong>
+            <div class="account-name-row">
+              <strong>${escapeHtml(user.username)}</strong>
+              <form class="avatar-form" method="post" action="/account/avatar" data-avatar-form>
+                ${csrfInput(ctx)}
+                <input type="hidden" name="avatar" data-avatar-value>
+                <label class="avatar-upload" title="上传头像">上传头像<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-avatar-file hidden></label>
+              </form>
+              <form class="account-delete-form" method="post" action="/account/delete" data-delete-account-form>
+                ${csrfInput(ctx)}
+                <input type="hidden" name="password" data-delete-password>
+                <button class="account-delete-button" type="submit">注销</button>
+              </form>
+            </div>
             <span>${escapeHtml(user.email)}</span>
             <span>注册于 ${escapeHtml(formatDate(user.createdAt))}</span>
           </div>
@@ -558,22 +597,6 @@ function renderAccount(ctx, url, errors = [], values = {}) {
             <div><b>${commentCount}</b><span>条评论</span></div>
             <div><b>${likeCount}</b><span>次点赞</span></div>
           </div>
-        </div>
-
-        <div class="danger-zone">
-          <div class="danger-intro">
-            <h2>注销账号</h2>
-            <p>注销账号会永久删除你的账号，以及你发布过的文章、评论和点赞记录，此操作无法恢复。</p>
-          </div>
-          ${errorsHtml(errors)}
-          <form class="stack-form" method="post" action="/account/delete" onsubmit="return confirm('确定永久注销账号吗？此操作无法恢复。');">
-            ${csrfInput(ctx)}
-            <label class="field">
-              <span>请输入用户名 <strong>${escapeHtml(user.username)}</strong> 以确认</span>
-              <input name="confirm" type="text" required autocomplete="off" value="${escapeHtml(values.confirm || '')}" placeholder="${escapeHtml(user.username)}">
-            </label>
-            <button class="button button-danger" type="submit">永久注销账号</button>
-          </form>
         </div>
       </section>`,
   });
@@ -955,13 +978,36 @@ async function handleRequest(req, res) {
     return sendHtml(res, 200, renderAccount(ctx, url), ctx);
   }
 
+  if (method === 'POST' && pathname === '/account/avatar') {
+    const user = requireLogin(ctx, res, url, '登录后才能上传头像。');
+    if (!user) return;
+
+    const avatar = String(body.avatar || '');
+    const match = avatar.match(/^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/);
+    if (!match) {
+      return sendHtml(res, 400, renderAccount(ctx, url, ['头像格式不正确，请上传 PNG、JPG、GIF 或 WebP 图片。']), ctx);
+    }
+
+    const bytes = Buffer.from(match[2], 'base64');
+    if (!bytes.length || bytes.length > 2 * 1024 * 1024) {
+      return sendHtml(res, 400, renderAccount(ctx, url, ['头像不能超过 2MB。']), ctx);
+    }
+    if (!isAllowedAvatar(match[1], bytes)) {
+      return sendHtml(res, 400, renderAccount(ctx, url, ['头像内容不是有效的图片。']), ctx);
+    }
+
+    user.avatar = avatar;
+    persistUsers();
+    return redirect(res, '/account?notice=avatarUpdated', ctx);
+  }
+
   if (method === 'POST' && pathname === '/account/delete') {
     const user = requireLogin(ctx, res, url, '登录后才能注销账号。');
     if (!user) return;
 
-    const confirm = String(body.confirm || '').trim();
-    if (confirm !== user.username) {
-      return sendHtml(res, 400, renderAccount(ctx, url, ['确认用户名不正确，账号未被注销。'], body), ctx);
+    const password = String(body.password || '');
+    if (!verifyPassword(password, user)) {
+      return sendHtml(res, 400, renderAccount(ctx, url, ['登录密码不正确，账号未被注销。']), ctx);
     }
 
     const ownPostIds = new Set(posts.filter((post) => post.authorId === user.id).map((post) => post.id));
