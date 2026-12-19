@@ -950,7 +950,7 @@ function fitnessPanelPieces(ctx, url, values = {}, editing = null, errors = []) 
     const bodyTypeChip = record.bodyType
       ? `<span class="fitness-record-chip fitness-record-chip-type"><em>体型</em>${escapeHtml(record.bodyType)}</span>`
       : '';
-    const more = '<span class="fitness-record-more" hidden></span>';
+    const more = '<button type="button" class="fitness-record-more" aria-expanded="false" hidden></button>';
     const recorded = new Date(record.recordedAt);
     const dayText = Number.isNaN(recorded.getTime())
       ? formatFitnessDate(record.recordedAt)

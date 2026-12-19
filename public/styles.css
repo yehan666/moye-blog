@@ -1107,9 +1107,22 @@ button {
 }
 
 .fitness-record-more {
+  border: 0;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: inherit;
   background: rgba(29, 43, 47, 0.05);
   color: var(--muted);
-  cursor: help;
+  cursor: pointer;
+}
+
+.fitness-record[data-chips-expanded="true"] .fitness-record-more {
+  margin-left: auto;
+}
+
+.fitness-record-more:hover {
+  background: rgba(0, 174, 236, 0.1);
+  color: #007d9e;
 }
 
 .fitness-record-chip[hidden],

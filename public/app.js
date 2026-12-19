@@ -516,9 +516,16 @@
 
       const chips = Array.prototype.slice.call(box.querySelectorAll('.fitness-record-chip'));
       chips.forEach((chip) => { chip.hidden = false; });
+      more.removeAttribute('title');
+      if (row.dataset.chipsExpanded === 'true') {
+        more.textContent = '收起';
+        more.hidden = false;
+        more.setAttribute('aria-expanded', 'true');
+        continue;
+      }
       more.hidden = true;
       more.textContent = '';
-      more.removeAttribute('title');
+      more.setAttribute('aria-expanded', 'false');
       if (!chips.length || !box.clientWidth) continue;
 
       const gap = parseFloat(getComputedStyle(box).columnGap) || 0;
@@ -564,12 +571,22 @@
         more.title = hiddenChips.map((chip) => chip.textContent.trim()).join(' · ');
       } else {
         more.hidden = true;
+        more.textContent = '';
       }
+      more.setAttribute('aria-expanded', 'false');
     }
   }
 
   if (recordList) {
     compactRecordChips();
+    recordList.addEventListener('click', (event) => {
+      const more = event.target.closest('.fitness-record-more');
+      if (!more) return;
+      const row = more.closest('.fitness-record');
+      if (!row) return;
+      row.dataset.chipsExpanded = row.dataset.chipsExpanded === 'true' ? 'false' : 'true';
+      compactRecordChips();
+    });
     recordList.addEventListener('toggle', compactRecordChips);
     let resizeFrame = 0;
     window.addEventListener('resize', () => {
