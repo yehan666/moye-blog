@@ -15,11 +15,64 @@ const COMMENTS_FILE = path.join(DATA_DIR, 'comments.json');
 const LIKES_FILE = path.join(DATA_DIR, 'likes.json');
 const FITNESS_FILE = path.join(DATA_DIR, 'fitness.json');
 const HEALTH_ANALYSES_FILE = path.join(DATA_DIR, 'health-analyses.json');
+const EXPORT_DIR = path.join(DATA_DIR, 'exports');
 const SECRET_FILE = path.join(DATA_DIR, 'secret.key');
 const CSS_FILE = path.join(ROOT_DIR, 'public', 'styles.css');
 const JS_FILE = path.join(ROOT_DIR, 'public', 'app.js');
 const CSS_VERSION = fs.statSync(CSS_FILE).mtimeMs;
 const JS_VERSION = fs.statSync(JS_FILE).mtimeMs;
+
+// PDF 导出：使用无头 Chromium（Puppeteer）渲染 HTML 后打印为 PDF
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  '/usr/bin/google-chrome',
+  '/usr/bin/google-chrome-stable',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/chromium',
+].filter(Boolean);
+
+function findChromeExecutable() {
+  for (const candidate of CHROME_CANDIDATES) {
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch {
+      // 忽略探测失败，继续尝试下一个候选路径
+    }
+  }
+  return null;
+}
+
+async function renderHtmlToPdf(html) {
+  const puppeteer = require('puppeteer-core');
+  const executablePath = findChromeExecutable();
+  if (!executablePath) {
+    throw new Error('未找到可用的 Chrome/Edge 浏览器，无法生成 PDF。');
+  }
+  const browser = await puppeteer.launch({
+    executablePath,
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu', '--force-color-profile=srgb'],
+  });
+  try {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(html, { waitUntil: 'load' });
+      return await page.pdf({
+        format: 'A4',
+        printBackground: true,
+        margin: { top: '12mm', bottom: '12mm', left: '12mm', right: '12mm' },
+      });
+    } finally {
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+}
 
 // 零依赖读取项目根目录 .env（已被 .gitignore 忽略）；已存在的环境变量优先
 function loadEnvFile() {
@@ -70,6 +123,7 @@ const HEALTH_AI_TIMEOUT_MS = 30000;
 const healthAnalysisCooldowns = new Map();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(EXPORT_DIR, { recursive: true });
 
 function loadSecret() {
   try {
@@ -98,6 +152,28 @@ function writeJson(file, data) {
   fs.writeFileSync(tempFile, JSON.stringify(data, null, 2), 'utf8');
   fs.renameSync(tempFile, file);
 }
+
+function cleanExpiredExports() {
+  const maxAge = 30 * 60 * 1000;
+  const now = Date.now();
+  let names = [];
+  try {
+    names = fs.readdirSync(EXPORT_DIR);
+  } catch {
+    return;
+  }
+  names.forEach((name) => {
+    const file = path.join(EXPORT_DIR, name);
+    try {
+      if (now - fs.statSync(file).mtimeMs > maxAge) fs.unlinkSync(file);
+    } catch {
+      // 忽略清理失败，避免影响主流程
+    }
+  });
+}
+
+cleanExpiredExports();
+setInterval(cleanExpiredExports, 10 * 60 * 1000).unref();
 
 let users = readJson(USERS_FILE, []);
 let posts = readJson(POSTS_FILE, []);
@@ -831,6 +907,18 @@ function findHealthAnalysis(userId, recordId, fingerprint) {
     && item.fingerprint === fingerprint) || null;
 }
 
+function findHealthAnalysisForExport(userId, recordId, fingerprint) {
+  const store = readJson(HEALTH_ANALYSES_FILE, healthAnalyses);
+  if (!Array.isArray(store)) return null;
+  const exact = store.find((item) => item.userId === userId
+    && item.recordId === recordId
+    && item.fingerprint === fingerprint);
+  if (exact) return exact;
+  return store
+    .filter((item) => item.userId === userId && item.recordId === recordId)
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0))[0] || null;
+}
+
 function saveHealthAnalysis(userId, recordId, fingerprint, result) {
   if (!Array.isArray(healthAnalyses)) healthAnalyses = [];
   healthAnalyses = healthAnalyses.filter((item) => !(item.userId === userId && item.recordId === recordId));
@@ -1072,6 +1160,8 @@ function fitnessExportData(ctx) {
           plotRight: chart.plotRight,
           plotTop: chart.plotTop,
           plotBottom: chart.plotBottom,
+          plotWidth: chart.plotWidth,
+          plotHeight: chart.plotHeight,
           min: chart.min,
           max: chart.max,
           span: chart.span,
@@ -1090,17 +1180,225 @@ function fitnessExportData(ctx) {
     categories: FITNESS_CATEGORIES.map((category) => ({ key: category.key, label: category.label })),
     metrics,
     series,
-    records: records.map((record) => ({
-      id: record.id,
-      recordedAt: record.recordedAt,
-      bodyType: record.bodyType || '',
-      source: record.source || 'manual',
-      physiologicalAge: record.physiologicalAge === undefined || record.physiologicalAge === null
-        ? null
-        : record.physiologicalAge,
-      metrics: record.metrics || {},
-    })),
+    records: records.map((record) => {
+      const cached = findHealthAnalysisForExport(user.id, record.id, fitnessAnalysisFingerprint(record));
+      return {
+        id: record.id,
+        recordedAt: record.recordedAt,
+        bodyType: record.bodyType || '',
+        source: record.source || 'manual',
+        physiologicalAge: record.physiologicalAge === undefined || record.physiologicalAge === null
+          ? null
+          : record.physiologicalAge,
+        metrics: record.metrics || {},
+        analysis: cached
+          ? {
+              text: cached.text,
+              model: cached.model,
+              provider: cached.provider,
+              createdAt: cached.createdAt,
+            }
+          : null,
+      };
+    }),
   };
+}
+
+function formatExportMetricValue(value, metric) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return '';
+  const step = String((metric && metric.step) || '1');
+  const decimals = step.includes('.') ? step.split('.')[1].length : 0;
+  const text = number.toFixed(decimals).replace(/\.0+$/, '').replace(/(\.\d*[1-9])0+$/, '$1');
+  return `${text}${(metric && metric.unit) || ''}`;
+}
+
+// 导出用静态趋势图：与页面 SVG 同源，但去掉悬浮提示等交互元素
+function exportChartSvg(series, metric) {
+  const { width, height, plotLeft, plotRight, plotBottom, plotWidth, plotHeight, hasNormal, min, span, points } = series;
+  const yAt = (value) => plotBottom - ((value - min) / span) * plotHeight;
+  // 刻度数值最多保留一位小数，避免出现 80.96 这类冗长刻度
+  const tickText = (value) => {
+    const rounded = Math.round(value * 10) / 10;
+    return escapeHtml(Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1));
+  };
+
+  const normalBand = hasNormal
+    ? `<rect x="${plotLeft}" y="${yAt(metric.normalMax).toFixed(1)}" width="${plotWidth}" height="${Math.max(0, yAt(metric.normalMin) - yAt(metric.normalMax)).toFixed(1)}" fill="#3fae6b" fill-opacity="0.08"></rect>`
+    : '';
+  const normalLines = hasNormal
+    ? [metric.normalMin, metric.normalMax].map((value) => {
+        const y = yAt(value).toFixed(1);
+        return `<line x1="${plotLeft}" y1="${y}" x2="${plotRight}" y2="${y}" stroke="#3fae6b" stroke-width="1.5" stroke-dasharray="6 4"></line>`;
+      }).join('')
+    : '';
+  const line = points.length === 1
+    ? `<line x1="${plotLeft}" y1="${points[0].y.toFixed(1)}" x2="${plotRight}" y2="${points[0].y.toFixed(1)}" stroke="#00aeec" stroke-width="2" stroke-linecap="round"></line>`
+    : `<polyline points="${points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}" fill="none" stroke="#00aeec" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></polyline>`;
+  const dots = points.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2" fill="#00aeec" stroke="#fff" stroke-width="1"></circle>`).join('');
+  const axisTicks = [0, 0.5, 1].map((ratio) => {
+    const value = min + span * ratio;
+    const y = yAt(value);
+    return `<line x1="${plotLeft}" y1="${y.toFixed(1)}" x2="${plotRight}" y2="${y.toFixed(1)}" stroke="#ded8cb" stroke-width="1" stroke-dasharray="3 4"></line>
+      <text x="${plotLeft - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="11" fill="#5c6a6d">${tickText(value)}</text>`;
+  }).join('');
+  const axisDate = (iso) => {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return `${date.getMonth() + 1}/${date.getDate()}`;
+  };
+  const axisLabels = points.length === 1
+    ? `<text x="${points[0].x.toFixed(1)}" y="${height - 4}" text-anchor="middle" font-size="10" fill="#5c6a6d">${escapeHtml(axisDate(points[0].at))}</text>`
+    : `<text x="${points[0].x.toFixed(1)}" y="${height - 4}" text-anchor="middle" font-size="10" fill="#5c6a6d">${escapeHtml(axisDate(points[0].at))}</text>
+       <text x="${points[points.length - 1].x.toFixed(1)}" y="${height - 4}" text-anchor="middle" font-size="10" fill="#5c6a6d">${escapeHtml(axisDate(points[points.length - 1].at))}</text>`;
+
+  return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(metric.label)}趋势图">
+    ${normalBand}
+    ${axisTicks}
+    <line x1="${plotLeft}" y1="${plotBottom}" x2="${plotRight}" y2="${plotBottom}" stroke="#ded8cb" stroke-width="1"></line>
+    ${normalLines}
+    ${line}
+    ${dots}
+    ${axisLabels}
+  </svg>`;
+}
+
+const FITNESS_REPORT_CSS = `
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #fff; color: #1d2b2f; }
+  body { font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .fitness-export-header { margin-bottom: 18px; padding-bottom: 12px; border-bottom: 1px solid #c9d2d0; }
+  .fitness-export-header h1 { margin: 0 0 6px; font-size: 22px; }
+  .fitness-export-header p { margin: 0; color: #667578; font-size: 11px; }
+  .fitness-export-section { margin-bottom: 20px; }
+  .fitness-export-section > h2 { margin: 0 0 10px; font-size: 16px; }
+  .fitness-export-intro { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; padding: 6px 8px; border-radius: 6px; background: #f2f7f5; font-size: 11px; }
+  .fitness-export-intro-label { color: #667578; }
+  .fitness-export-group { margin-bottom: 12px; }
+  .fitness-export-group > h3 { margin: 0 0 6px; font-size: 13px; color: #15534f; }
+  .fitness-export-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .fitness-export-grid.is-single { grid-template-columns: minmax(0, 320px); }
+  .fitness-export-chart { padding: 8px; border: 1px solid #d7dedc; border-radius: 8px; break-inside: avoid; }
+  .fitness-export-chart h4 { margin: 0 0 4px; font-size: 12px; }
+  .fitness-export-range { margin: 0 0 4px; color: #667578; font-size: 9px; }
+  .fitness-export-chart svg { display: block; width: 100%; height: auto; }
+  .fitness-export-record { padding: 8px 0; border-bottom: 1px solid #e4e9e7; break-inside: avoid; }
+  .fitness-export-record-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; font-size: 11px; }
+  .fitness-export-record-head span { color: #667578; }
+  .fitness-export-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .fitness-export-chip { padding: 2px 6px; border: 1px solid #d7dedc; border-radius: 999px; font-size: 9px; }
+  .fitness-export-analysis { margin-top: 6px; padding: 8px; border-radius: 6px; background: #f2f7f5; break-inside: avoid; }
+  .fitness-export-analysis h5 { margin: 0 0 4px; color: #15534f; font-size: 10px; }
+  .fitness-export-analysis-meta { margin: 0 0 4px; color: #667578; font-size: 8px; }
+  .fitness-export-analysis-text { margin: 0; font-size: 9px; line-height: 1.6; white-space: pre-wrap; }
+  .fitness-export-footer { margin-top: 18px; padding-top: 8px; border-top: 1px solid #c9d2d0; color: #667578; font-size: 9px; text-align: center; }
+`;
+
+function renderFitnessReportHtml(data, options) {
+  const generatedAt = formatFitnessDate(data.generatedAt);
+  let from = -Infinity;
+  let to = Infinity;
+  let rangeLabel = '全部记录';
+  if (options.range === '30d') {
+    from = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    to = Date.now();
+    rangeLabel = '最近 30 天';
+  } else if (options.range === 'custom') {
+    if (options.start) from = new Date(`${options.start}T00:00:00`).getTime();
+    if (options.end) to = new Date(`${options.end}T23:59:59`).getTime();
+    rangeLabel = `${options.start || '最早'} 至 ${options.end || '最新'}`;
+  }
+  const records = data.records.filter((record) => {
+    const time = new Date(record.recordedAt).getTime();
+    return Number.isFinite(time) && time >= from && time <= to;
+  });
+
+  const sections = [];
+  if (options.scope !== 'records') {
+    const groups = data.categories.map((category) => ({
+      title: category.label,
+      items: data.metrics
+        .filter((metric) => metric.category === category.key && data.series[metric.key])
+        .map((metric) => ({ metric, series: data.series[metric.key] })),
+    })).filter((group) => group.items.length);
+    if (groups.length) {
+      const latest = records.length ? records[records.length - 1].bodyType : '';
+      sections.push({ type: 'charts', title: '指标趋势', groups, latestBodyType: latest || '未记录' });
+    }
+  }
+  if (options.scope !== 'charts') {
+    sections.push({ type: 'records', title: '记录列表', records });
+  }
+
+  const sectionHtml = sections.map((section) => {
+    let body = '';
+    if (section.type === 'charts') {
+      body += section.latestBodyType
+        ? `<div class="fitness-export-intro"><span class="fitness-export-intro-label">最近体型：</span><strong>${escapeHtml(section.latestBodyType)}</strong></div>`
+        : '';
+      body += section.groups.map((group) => `
+        <div class="fitness-export-group">
+          <h3>${escapeHtml(group.title)}</h3>
+          <div class="fitness-export-grid${group.items.length === 1 && group.title === '体型分析' ? ' is-single' : ''}">
+            ${group.items.map((item) => `
+              <div class="fitness-export-chart">
+                <h4>${escapeHtml(item.metric.label)}${item.metric.unit ? `（${escapeHtml(item.metric.unit)}）` : ''}</h4>
+                ${item.metric.range ? `<p class="fitness-export-range">正常参考：${escapeHtml(item.metric.range)}</p>` : ''}
+                ${exportChartSvg(item.series, item.metric)}
+              </div>`).join('')}
+          </div>
+        </div>`).join('');
+    } else {
+      body += section.records.length
+        ? section.records.map((record) => {
+            const meta = [`来源：${record.source === 'image' ? '图片识别' : '手工录入'}`];
+            if (record.bodyType) meta.push(`体型：${escapeHtml(record.bodyType)}`);
+            const chips = data.metrics
+              .filter((metric) => {
+                const value = record.metrics && record.metrics[metric.key];
+                return value !== undefined && value !== null && value !== '';
+              })
+              .map((metric) => `<span class="fitness-export-chip">${escapeHtml(metric.label)} ${escapeHtml(formatExportMetricValue(record.metrics[metric.key], metric))}</span>`)
+              .join('');
+            const analysis = record.analysis && record.analysis.text
+              ? `<div class="fitness-export-analysis">
+                  <h5>AI 健康分析</h5>
+                  ${record.analysis.model || record.analysis.createdAt
+                    ? `<p class="fitness-export-analysis-meta">${[
+                        record.analysis.model ? `模型：${escapeHtml(record.analysis.model)}` : '',
+                        record.analysis.createdAt ? `生成时间：${escapeHtml(formatFitnessDate(record.analysis.createdAt))}` : '',
+                      ].filter(Boolean).join(' · ')}</p>`
+                    : ''}
+                  <p class="fitness-export-analysis-text">${escapeHtml(record.analysis.text)}</p>
+                </div>`
+              : '';
+            return `<article class="fitness-export-record">
+              <div class="fitness-export-record-head"><strong>${escapeHtml(formatFitnessDate(record.recordedAt))}</strong><span>${meta.join(' · ')}</span></div>
+              <div class="fitness-export-chips">${chips || '<span class="fitness-export-chip">无指标数据</span>'}</div>
+              ${analysis}
+            </article>`;
+          }).join('')
+        : '<p>当前时间范围内没有记录。</p>';
+    }
+    return `<section class="fitness-export-section"><h2>${escapeHtml(section.title)}</h2>${body}</section>`;
+  }).join('');
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>${escapeHtml(data.title || '健康记录导出')}</title>
+  <style>${FITNESS_REPORT_CSS}</style>
+</head>
+<body>
+  <header class="fitness-export-header">
+    <h1>${escapeHtml(data.title || '健康记录导出')}</h1>
+    <p>导出时间：${escapeHtml(generatedAt)} · 时间范围：${escapeHtml(rangeLabel)} · 记录数：${records.length}</p>
+  </header>
+  ${sectionHtml}
+  <footer class="fitness-export-footer">墨页 · 健康记录导出</footer>
+</body>
+</html>`;
 }
 
 function fitnessPanelPieces(ctx, url, values = {}, editing = null, errors = []) {
@@ -1312,11 +1610,7 @@ function renderFitnessPanel(ctx, url, values = {}) {
 
 function renderFitnessPage(ctx, url, values = {}, errors = [], editing = null) {
   const { head, form, chartsBlock, historyBlock } = fitnessPanelPieces(ctx, url, values, editing, errors);
-  const exportData = fitnessExportData(ctx);
-  const exportDataHtml = exportData
-    ? `<script type="application/json" data-fitness-export-data>${JSON.stringify(exportData).replace(/</g, '\\u003c')}</script>`
-    : '';
-  const exportButton = exportData
+  const exportButton = fitnessExportData(ctx)
     ? '<div class="fitness-page-actions"><button type="button" class="button button-small" data-fitness-export>导出 PDF</button></div>'
     : '';
   return layout({
@@ -1325,7 +1619,6 @@ function renderFitnessPage(ctx, url, values = {}, errors = [], editing = null) {
     url,
     active: 'fitness',
     content: `
-      ${exportDataHtml}
       <section class="fitness-page">
         <div class="fitness-head-row">
           ${head}
@@ -1791,6 +2084,71 @@ async function handleRequest(req, res) {
 
   if (method === 'POST' && body.csrf !== ctx.session.csrf) {
     return sendHtml(res, 403, renderError(ctx, url, 403, '表单验证失败', '请刷新页面后重试。'));
+  }
+
+  if (pathname === '/fitness/export/pdf' && method === 'POST') {
+    const user = requireLogin(ctx, res, url, '登录后才能导出健康报告。');
+    if (!user) return;
+    const exportData = fitnessExportData(ctx);
+    if (!exportData) {
+      return sendJson(res, 400, { ok: false, error: '未找到健康记录数据。' }, ctx);
+    }
+    const options = {
+      scope: ['all', 'charts', 'records'].includes(body.scope) ? body.scope : 'all',
+      range: ['all', '30d', 'custom'].includes(body.range) ? body.range : 'all',
+      start: String(body.start || '').slice(0, 10),
+      end: String(body.end || '').slice(0, 10),
+    };
+    let buffer;
+    try {
+      buffer = await renderHtmlToPdf(renderFitnessReportHtml(exportData, options));
+    } catch (error) {
+      return sendJson(res, 500, { ok: false, error: error.message || 'PDF 生成失败，请稍后重试。' }, ctx);
+    }
+    if (!buffer || buffer.length < 1000 || buffer.length > MAX_BODY_SIZE) {
+      return sendJson(res, 500, { ok: false, error: '生成的 PDF 内容无效。' }, ctx);
+    }
+    const id = crypto.randomUUID();
+    const filename = path.basename(String(body.filename || '健康记录.pdf'))
+      .replace(/["\r\n]/g, '')
+      .slice(0, 120) || '健康记录.pdf';
+    fs.writeFileSync(path.join(EXPORT_DIR, `${id}.pdf`), buffer);
+    writeJson(path.join(EXPORT_DIR, `${id}.json`), { filename, createdAt: new Date().toISOString() });
+    return sendJson(res, 200, {
+      ok: true,
+      url: `/fitness/export/pdf/${id}`,
+      filename,
+    }, ctx);
+  }
+
+  const exportDownloadMatch = pathname.match(/^\/fitness\/export\/pdf\/([^/]+)$/);
+  if (exportDownloadMatch && method === 'GET') {
+    const user = requireLogin(ctx, res, url, '登录后才能下载健康报告。');
+    if (!user) return;
+    let id = exportDownloadMatch[1];
+    try {
+      id = decodeURIComponent(id);
+    } catch {
+      // 保持原始 ID，后续校验会拒绝非法字符
+    }
+    if (!/^[A-Za-z0-9-]+$/.test(id)) {
+      return sendHtml(res, 404, renderError(ctx, url, 404, '文件不存在', '下载链接无效或已过期。'), ctx);
+    }
+    const pdfPath = path.join(EXPORT_DIR, `${id}.pdf`);
+    const metaPath = path.join(EXPORT_DIR, `${id}.json`);
+    if (!fs.existsSync(pdfPath) || !fs.existsSync(metaPath)) {
+      return sendHtml(res, 404, renderError(ctx, url, 404, '文件不存在', '下载链接无效或已过期。'), ctx);
+    }
+    const meta = readJson(metaPath, { filename: '健康记录.pdf' });
+    const buffer = fs.readFileSync(pdfPath);
+    res.writeHead(200, {
+      ...responseHeaders(ctx),
+      'Content-Type': 'application/pdf',
+      'Content-Length': buffer.length,
+      'Content-Disposition': `attachment; filename="report.pdf"; filename*=UTF-8''${encodeURIComponent(meta.filename || '健康记录.pdf')}`,
+      'Cache-Control': 'no-store',
+    });
+    return res.end(buffer);
   }
 
   const postDetail = pathname.match(/^\/posts\/([^/]+)$/);

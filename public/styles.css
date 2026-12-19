@@ -257,6 +257,21 @@ button {
   opacity: 1;
 }
 
+.notice-action {
+  flex-shrink: 0;
+  color: var(--accent-dark);
+  font-weight: 600;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.notice-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 14px;
+}
+
 .eyebrow {
   display: inline-block;
   color: var(--accent);
@@ -2632,12 +2647,51 @@ button {
   .fitness-page-actions {
     margin-top: -50px;
   }
-  .fitness-export-dates {
-    grid-template-columns: 1fr;
-  }
   .fitness-page-actions .button {
     padding: 7px 10px;
     font-size: 12px;
+  }
+  .fitness-export-overlay {
+    padding: max(16px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+      max(16px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  }
+  .fitness-export-dialog {
+    width: 100%;
+    max-height: calc(100vh - 32px);
+    padding: 18px;
+    border-radius: 14px;
+  }
+  .fitness-export-form {
+    gap: 10px;
+  }
+  .fitness-export-form select,
+  .fitness-export-form input {
+    font-size: 16px;
+    padding: 10px;
+  }
+  .fitness-export-dates {
+    grid-template-columns: 1fr;
+  }
+  .fitness-export-actions {
+    gap: 8px;
+  }
+  .fitness-export-actions .button {
+    flex: 1;
+    min-width: 0;
+  }
+  .fitness-analysis-overlay {
+    padding: max(16px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+      max(16px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  }
+  .fitness-analysis-dialog {
+    width: 100%;
+    max-height: calc(100vh - 32px);
+    padding: 18px;
+    border-radius: 14px;
+  }
+  .fitness-analysis-actions .button {
+    flex: 1;
+    min-width: 0;
   }
 }
 

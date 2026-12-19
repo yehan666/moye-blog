@@ -9,5 +9,8 @@
   },
   "engines": {
     "node": ">=18"
+  },
+  "dependencies": {
+    "puppeteer-core": "^22.15.0"
   }
 }
