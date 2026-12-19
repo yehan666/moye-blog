@@ -10,7 +10,13 @@
 - 仅文章作者可编辑/删除自己的文章
 - 登录后点赞、取消点赞，评论发布与删除
 - 文章作者可删除自己文章下的评论，删除文章时级联清理互动数据
-- 响应式界面，本地浏览器直接访问
+- 健康记录：新增、编辑、删除，按用户维度以测量时间（精确到分钟）作为唯一约束
+- 健康图片识别：一次上传多张体测图片，自动回填体型、测量时间和 18 项指标，身体年龄支持兜底解析
+- 指标趋势：体型分析、身体参数、身体成分三类趋势图，支持正常范围参考线与悬浮提示
+- 指标分组可展开/合上，图片识别回填后自动展开；记录列表支持“+N”标签展开与收起
+- PDF 导出：按内容和时间范围生成独立的“指标趋势 + 记录列表”报告，通过浏览器另存为 PDF
+- AI 健康分析：每条记录可生成健康数据解读，结果持久化缓存，记录未变时直接展示，并支持重新分析
+- 响应式界面，适配桌面与 iPhone 窄屏，本地浏览器直接访问
 
 ## 运行
 
@@ -66,6 +72,22 @@ Unregister-ScheduledTask -TaskName MoyeBlogLocal -Confirm:$false
 - `posts.json`：文章数据
 - `comments.json`：评论数据
 - `likes.json`：点赞数据（每位用户对每篇文章最多一次）
+- `fitness.json`：健康记录数据
+- `health-analyses.json`：AI 健康分析结果缓存（按记录内容指纹失效）
 - `secret.key`：用于签名会话 Cookie 的本地密钥
 
-删除 `data` 目录即可重置所有用户、文章、评论和点赞。
+删除 `data` 目录即可重置所有用户、文章、评论、点赞和健康数据。
+
+## AI 能力配置
+
+图片识别与 AI 健康分析均通过 `.env` 或环境变量配置密钥，密钥不会写入代码或数据文件。
+
+```powershell
+$env:OCR_API_KEY = "智谱 BigModel API Key"
+$env:OPENROUTER_API_KEY = "OpenRouter API Key（可选，用于免费医疗模型）"
+$env:HEALTH_AI_PROVIDER = "auto"
+```
+
+- `OCR_API_KEY`：启用图片识别，并使用智谱免费文本模型作为 AI 健康分析回退
+- `OPENROUTER_API_KEY`：可选。配置后优先使用 `inclusionai/ling-3.0-flash-sante:free` 免费医疗模型
+- `HEALTH_AI_PROVIDER`：`auto`（默认）、`openrouter` 或 `zhipu`

@@ -643,4 +643,509 @@
     const notice = closeButton.closest('.notice');
     if (notice) notice.remove();
   });
+
+  // AI 健康分析：每条记录独立触发，结果只在弹窗中展示，不写入数据文件
+  function openFitnessAnalysisDialog(recordedAt, onReanalyze) {
+    const make = (tag, className, text) => {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    };
+    const pad = (n) => String(n).padStart(2, '0');
+    const formatTime = (iso) => {
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) return '';
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    };
+    const overlay = make('div', 'fitness-analysis-overlay');
+    const dialog = make('div', 'fitness-analysis-dialog');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+
+    const title = make('strong', 'fitness-analysis-title', 'AI 健康分析');
+    const meta = make('p', 'fitness-analysis-meta', `记录时间：${recordedAt || '未记录'}`);
+    const status = make('div', 'fitness-analysis-status', '正在读取分析结果…');
+    const result = make('div', 'fitness-analysis-result');
+    result.hidden = true;
+    const disclaimer = make('p', 'fitness-analysis-disclaimer', 'AI 生成内容仅供健康管理参考，不构成医疗诊断或治疗建议；如有异常或不适，请以医生判断为准。');
+    const actions = make('div', 'fitness-analysis-actions');
+    const reanalyze = make('button', 'button button-small button-ghost', '重新分析');
+    reanalyze.type = 'button';
+    reanalyze.hidden = true;
+    const close = make('button', 'button button-small', '关闭');
+    close.type = 'button';
+    actions.append(reanalyze, close);
+
+    dialog.append(title, meta, status, result, disclaimer, actions);
+    overlay.appendChild(dialog);
+    document.body.appendChild(overlay);
+
+    const remove = () => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKeyDown);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') remove();
+    };
+    close.addEventListener('click', remove);
+    reanalyze.addEventListener('click', () => {
+      if (!reanalyze.disabled) onReanalyze();
+    });
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) remove();
+    });
+    document.addEventListener('keydown', onKeyDown);
+    close.focus();
+
+    return {
+      setLoading(text) {
+        status.textContent = text || '正在读取分析结果…';
+        status.hidden = false;
+        result.hidden = true;
+        reanalyze.hidden = true;
+        reanalyze.disabled = true;
+      },
+      setResult(text, model, cached, createdAt) {
+        status.hidden = true;
+        result.textContent = text;
+        result.hidden = false;
+        reanalyze.hidden = false;
+        reanalyze.disabled = false;
+        const parts = [`记录时间：${recordedAt || '未记录'}`];
+        if (cached) parts.push(`缓存结果：${formatTime(createdAt)}`);
+        if (model) parts.push(`模型：${model}`);
+        meta.textContent = parts.join(' · ');
+      },
+      setError(message) {
+        status.textContent = message || '分析失败，请稍后重试。';
+        status.hidden = false;
+        result.hidden = true;
+        reanalyze.hidden = true;
+      },
+    };
+  }
+
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-fitness-analysis]');
+    if (!button || button.dataset.loading === 'true') return;
+    const csrfInput = document.querySelector('[data-fitness-form] input[name="csrf"]');
+    if (!csrfInput) return;
+
+    const recordId = button.dataset.recordId || '';
+    const recordedAt = button.dataset.recordedAt || '';
+    const originalText = button.textContent;
+    let dialog;
+
+    const run = async (force) => {
+      if (button.dataset.loading === 'true') return;
+      button.dataset.loading = 'true';
+      button.disabled = true;
+      button.textContent = '分析中…';
+      dialog.setLoading(force ? '正在重新分析，请稍候…' : '正在读取分析结果…');
+      try {
+        const fields = new URLSearchParams({ csrf: csrfInput.value });
+        if (force) fields.append('force', '1');
+        const response = await fetch(`/fitness/records/${encodeURIComponent(recordId)}/analysis`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: fields.toString(),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.ok) {
+          throw new Error(payload.error || `分析失败（HTTP ${response.status}）`);
+        }
+        dialog.setResult(payload.text, payload.model, payload.cached, payload.createdAt);
+      } catch (error) {
+        dialog.setError(error.message || '分析失败，请稍后重试。');
+      } finally {
+        button.dataset.loading = 'false';
+        button.disabled = false;
+        button.textContent = originalText;
+      }
+    };
+
+    dialog = openFitnessAnalysisDialog(recordedAt, () => run(true));
+    run(false);
+  });
+
+  // ============================================================
+  // 导出模块：Facade + Builder + RenderStrategy + Destination
+  // ============================================================
+  function initFitnessExport(source) {
+    const makeEl = (tag, className, text) => {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    };
+    const svgEl = (tag, attrs) => {
+      const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      Object.keys(attrs || {}).forEach((key) => node.setAttribute(key, String(attrs[key])));
+      return node;
+    };
+    const pad = (n) => String(n).padStart(2, '0');
+    const formatDate = (iso) => {
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) return '';
+      return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    };
+    const formatShortDate = (iso) => {
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) return '';
+      return `${date.getMonth() + 1}/${date.getDate()}`;
+    };
+    const formatMetricValue = (value, metric) => {
+      const number = Number(value);
+      if (!Number.isFinite(number)) return '';
+      const step = String((metric && metric.step) || '1');
+      const decimals = step.includes('.') ? step.split('.')[1].length : 0;
+      const text = number.toFixed(decimals).replace(/\.0+$/, '').replace(/(\.\d*[1-9])0+$/, '$1');
+      return `${text}${(metric && metric.unit) || ''}`;
+    };
+    const fileStamp = () => {
+      const now = new Date();
+      return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    };
+
+    const ExportDialog = {
+      open(onConfirm) {
+        const overlay = makeEl('div', 'fitness-export-overlay');
+        const dialog = makeEl('div', 'fitness-export-dialog');
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
+        const title = makeEl('strong', 'fitness-export-title', '导出健康记录');
+        const hint = makeEl('p', 'fitness-export-hint', '选择导出内容和时间范围，然后通过浏览器保存为 PDF。');
+        const form = makeEl('form', 'fitness-export-form');
+
+        const scopeLabel = makeEl('label', 'field');
+        scopeLabel.appendChild(makeEl('span', '', '导出内容'));
+        const scopeSelect = makeEl('select');
+        [['all', '指标趋势 + 记录列表'], ['charts', '仅指标趋势'], ['records', '仅记录列表']]
+          .forEach(([value, text]) => {
+            const option = makeEl('option', '', text);
+            option.value = value;
+            scopeSelect.appendChild(option);
+          });
+        scopeLabel.appendChild(scopeSelect);
+
+        const rangeLabel = makeEl('label', 'field');
+        rangeLabel.appendChild(makeEl('span', '', '时间范围'));
+        const rangeSelect = makeEl('select');
+        [['all', '全部记录'], ['30d', '最近 30 天'], ['custom', '自定义']]
+          .forEach(([value, text]) => {
+            const option = makeEl('option', '', text);
+            option.value = value;
+            rangeSelect.appendChild(option);
+          });
+        rangeLabel.appendChild(rangeSelect);
+
+        const customRow = makeEl('div', 'fitness-export-dates');
+        customRow.hidden = true;
+        const startLabel = makeEl('label', 'field');
+        startLabel.appendChild(makeEl('span', '', '开始日期'));
+        const startInput = makeEl('input');
+        startInput.type = 'date';
+        startLabel.appendChild(startInput);
+        const endLabel = makeEl('label', 'field');
+        endLabel.appendChild(makeEl('span', '', '结束日期'));
+        const endInput = makeEl('input');
+        endInput.type = 'date';
+        endLabel.appendChild(endInput);
+        customRow.append(startLabel, endLabel);
+
+        const nameLabel = makeEl('label', 'field');
+        nameLabel.appendChild(makeEl('span', '', '文件名'));
+        const nameInput = makeEl('input');
+        nameInput.type = 'text';
+        nameInput.value = `健康记录_${fileStamp()}.pdf`;
+        nameLabel.appendChild(nameInput);
+
+        const actions = makeEl('div', 'fitness-export-actions');
+        const cancel = makeEl('button', 'button button-small button-ghost', '取消');
+        cancel.type = 'button';
+        const confirm = makeEl('button', 'button button-small', '导出 PDF');
+        confirm.type = 'submit';
+        actions.append(cancel, confirm);
+
+        form.append(scopeLabel, rangeLabel, customRow, nameLabel, actions);
+        dialog.append(title, hint, form);
+        overlay.appendChild(dialog);
+        document.body.appendChild(overlay);
+
+        const close = () => {
+          overlay.remove();
+          document.removeEventListener('keydown', onKeyDown);
+        };
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') close();
+        };
+        cancel.addEventListener('click', close);
+        overlay.addEventListener('click', (event) => {
+          if (event.target === overlay) close();
+        });
+        document.addEventListener('keydown', onKeyDown);
+        rangeSelect.addEventListener('change', () => {
+          customRow.hidden = rangeSelect.value !== 'custom';
+        });
+        form.addEventListener('submit', (event) => {
+          event.preventDefault();
+          const filename = nameInput.value.trim() || `健康记录_${fileStamp()}.pdf`;
+          const options = {
+            scope: scopeSelect.value,
+            range: rangeSelect.value,
+            start: startInput.value,
+            end: endInput.value,
+            filename: filename.endsWith('.pdf') ? filename : `${filename}.pdf`,
+          };
+          close();
+          onConfirm(options);
+        });
+        nameInput.focus();
+      },
+    };
+
+    const ExportSnapshotBuilder = {
+      build(options) {
+        const now = Date.now();
+        let from = -Infinity;
+        let to = Infinity;
+        let rangeLabel = '全部记录';
+        if (options.range === '30d') {
+          from = now - 30 * 24 * 60 * 60 * 1000;
+          to = now;
+          rangeLabel = '最近 30 天';
+        } else if (options.range === 'custom') {
+          if (options.start) from = new Date(`${options.start}T00:00:00`).getTime();
+          if (options.end) to = new Date(`${options.end}T23:59:59`).getTime();
+          rangeLabel = `${options.start || '最早'} 至 ${options.end || '最新'}`;
+        }
+        const records = (source.records || []).filter((record) => {
+          const time = new Date(record.recordedAt).getTime();
+          return Number.isFinite(time) && time >= from && time <= to;
+        });
+        const sections = [];
+        if (options.scope !== 'records') {
+          const groups = (source.categories || []).map((category) => ({
+            title: category.label,
+            items: (source.metrics || [])
+              .filter((metric) => metric.category === category.key && source.series[metric.key])
+              .map((metric) => ({ metric, series: source.series[metric.key] })),
+          })).filter((group) => group.items.length);
+          if (groups.length) {
+            const latest = records.length ? records[records.length - 1].bodyType : '';
+            sections.push({ type: 'charts', title: '指标趋势', groups, latestBodyType: latest || '未记录' });
+          }
+        }
+        if (options.scope !== 'charts') {
+          sections.push({ type: 'records', title: '记录列表', records, metrics: source.metrics || [] });
+        }
+        return {
+          title: '健康记录导出',
+          generatedAt: new Date().toISOString(),
+          rangeLabel,
+          recordCount: records.length,
+          sections,
+        };
+      },
+    };
+
+    const EXPORT_DOC_CSS = `
+      @page { size: A4; margin: 14mm; }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; background: #fff; color: #1d2b2f; }
+      body { font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; print-color-adjust: exact; }
+      .fitness-export-header { margin-bottom: 18px; padding-bottom: 12px; border-bottom: 1px solid #c9d2d0; }
+      .fitness-export-header h1 { margin: 0 0 6px; font-size: 22px; }
+      .fitness-export-header p { margin: 0; color: #667578; font-size: 11px; }
+      .fitness-export-section { margin-bottom: 20px; }
+      .fitness-export-section > h2 { margin: 0 0 10px; font-size: 16px; }
+      .fitness-export-intro { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; padding: 6px 8px; border-radius: 6px; background: #f2f7f5; font-size: 11px; }
+      .fitness-export-intro-label { color: #667578; }
+      .fitness-export-group { margin-bottom: 12px; }
+      .fitness-export-group.is-bodytype .fitness-export-grid { grid-template-columns: minmax(0, 320px); }
+      .fitness-export-group > h3 { margin: 0 0 6px; font-size: 13px; color: #15534f; }
+      .fitness-export-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .fitness-export-chart { padding: 8px; border: 1px solid #d7dedc; border-radius: 8px; break-inside: avoid; }
+      .fitness-export-chart h4 { margin: 0 0 4px; font-size: 12px; }
+      .fitness-export-range { margin: 0 0 4px; color: #667578; font-size: 9px; }
+      .fitness-export-chart svg { display: block; width: 100%; height: auto; }
+      .fitness-export-record { padding: 8px 0; border-bottom: 1px solid #e4e9e7; break-inside: avoid; }
+      .fitness-export-record-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; font-size: 11px; }
+      .fitness-export-record-head span { color: #667578; }
+      .fitness-export-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+      .fitness-export-chip { padding: 2px 6px; border: 1px solid #d7dedc; border-radius: 999px; font-size: 9px; }
+      .fitness-export-footer { margin-top: 18px; padding-top: 8px; border-top: 1px solid #c9d2d0; color: #667578; font-size: 9px; text-align: center; }
+    `;
+
+    const BrowserPrintRenderer = {
+      renderChart(item) {
+        const series = item.series;
+        const metric = item.metric;
+        const card = makeEl('div', 'fitness-export-chart');
+        card.appendChild(makeEl('h4', '', `${metric.label}${metric.unit ? `（${metric.unit}）` : ''}`));
+        if (metric.range) card.appendChild(makeEl('p', 'fitness-export-range', `正常参考：${metric.range}`));
+
+        const svg = svgEl('svg', { viewBox: `0 0 ${series.width} ${series.height}`, role: 'img', 'aria-label': `${metric.label}趋势图` });
+        const plotHeight = series.plotBottom - series.plotTop;
+        const yAt = (value) => series.plotBottom - ((value - series.min) / series.span) * plotHeight;
+        if (series.hasNormal && Number.isFinite(metric.normalMin) && Number.isFinite(metric.normalMax)) {
+          const top = yAt(metric.normalMax);
+          const bottom = yAt(metric.normalMin);
+          svg.appendChild(svgEl('rect', { x: series.plotLeft, y: top, width: series.plotRight - series.plotLeft, height: Math.max(0, bottom - top), fill: '#3fae6b', 'fill-opacity': 0.08 }));
+          [metric.normalMin, metric.normalMax].forEach((value) => {
+            svg.appendChild(svgEl('line', { x1: series.plotLeft, y1: yAt(value), x2: series.plotRight, y2: yAt(value), stroke: '#3fae6b', 'stroke-width': 1.5, 'stroke-dasharray': '6 4' }));
+          });
+        }
+        svg.appendChild(svgEl('line', { x1: series.plotLeft, y1: series.plotBottom, x2: series.plotRight, y2: series.plotBottom, stroke: '#ded8cb' }));
+        const points = series.points.map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ');
+        svg.appendChild(svgEl(series.points.length === 1 ? 'line' : 'polyline', series.points.length === 1
+          ? { x1: series.plotLeft, y1: series.points[0].y, x2: series.plotRight, y2: series.points[0].y, stroke: '#00aeec', 'stroke-width': 2 }
+          : { points, fill: 'none', stroke: '#00aeec', 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+        series.points.forEach((point) => {
+          svg.appendChild(svgEl('circle', { cx: point.x.toFixed(1), cy: point.y.toFixed(1), r: 3.2, fill: '#00aeec', stroke: '#fff', 'stroke-width': 1 }));
+        });
+        [0, 0.5, 1].forEach((ratio) => {
+          const value = series.min + series.span * ratio;
+          const y = yAt(value);
+          svg.appendChild(svgEl('line', { x1: series.plotLeft, y1: y.toFixed(1), x2: series.plotRight, y2: y.toFixed(1), stroke: '#ded8cb', 'stroke-dasharray': '3 4' }));
+          const text = svgEl('text', { x: series.plotLeft - 6, y: (y + 3).toFixed(1), 'text-anchor': 'end', 'font-size': 9, fill: '#778284' });
+          text.textContent = String(Math.round(value * 10) / 10);
+          svg.appendChild(text);
+        });
+        if (series.points.length) {
+          const first = svgEl('text', { x: series.points[0].x.toFixed(1), y: series.height - 5, 'text-anchor': 'middle', 'font-size': 9, fill: '#778284' });
+          first.textContent = formatShortDate(series.points[0].at);
+          svg.appendChild(first);
+          if (series.points.length > 1) {
+            const last = svgEl('text', { x: series.points[series.points.length - 1].x.toFixed(1), y: series.height - 5, 'text-anchor': 'middle', 'font-size': 9, fill: '#778284' });
+            last.textContent = formatShortDate(series.points[series.points.length - 1].at);
+            svg.appendChild(last);
+          }
+        }
+        card.appendChild(svg);
+        return card;
+      },
+
+      renderRecord(record, metrics) {
+        const row = makeEl('article', 'fitness-export-record');
+        const head = makeEl('div', 'fitness-export-record-head');
+        head.appendChild(makeEl('strong', '', formatDate(record.recordedAt)));
+        const meta = [`来源：${record.source === 'image' ? '图片识别' : '手工录入'}`];
+        if (record.bodyType) meta.push(`体型：${record.bodyType}`);
+        head.appendChild(makeEl('span', '', meta.join(' · ')));
+        row.appendChild(head);
+
+        const chips = makeEl('div', 'fitness-export-chips');
+        metrics.forEach((metric) => {
+          const value = record.metrics && record.metrics[metric.key];
+          if (value === undefined || value === null || value === '') return;
+          chips.appendChild(makeEl('span', 'fitness-export-chip', `${metric.label} ${formatMetricValue(value, metric)}`));
+        });
+        if (!chips.childElementCount) chips.appendChild(makeEl('span', 'fitness-export-chip', '无指标数据'));
+        row.appendChild(chips);
+        return row;
+      },
+
+      render(snapshot) {
+        const report = makeEl('div', 'fitness-export-report');
+        const header = makeEl('header', 'fitness-export-header');
+        header.appendChild(makeEl('h1', '', snapshot.title));
+        header.appendChild(makeEl('p', '', `导出时间：${formatDate(snapshot.generatedAt)} · 时间范围：${snapshot.rangeLabel} · 记录数：${snapshot.recordCount}`));
+        report.appendChild(header);
+
+        snapshot.sections.forEach((section) => {
+          const block = makeEl('section', 'fitness-export-section');
+          block.appendChild(makeEl('h2', '', section.title));
+          if (section.type === 'charts') {
+            if (section.latestBodyType) {
+              const intro = makeEl('div', 'fitness-export-intro');
+              intro.appendChild(makeEl('span', 'fitness-export-intro-label', '最近体型：'));
+              intro.appendChild(makeEl('strong', '', section.latestBodyType));
+              block.appendChild(intro);
+            }
+            section.groups.forEach((group) => {
+              const groupBlock = makeEl('div', group.title === '体型分析'
+                ? 'fitness-export-group is-bodytype'
+                : 'fitness-export-group');
+              groupBlock.appendChild(makeEl('h3', '', group.title));
+              const grid = makeEl('div', 'fitness-export-grid');
+              group.items.forEach((item) => grid.appendChild(this.renderChart(item)));
+              groupBlock.appendChild(grid);
+              block.appendChild(groupBlock);
+            });
+          } else {
+            if (!section.records.length) block.appendChild(makeEl('p', '', '当前时间范围内没有记录。'));
+            section.records.forEach((record) => block.appendChild(this.renderRecord(record, section.metrics)));
+          }
+          report.appendChild(block);
+        });
+
+        const footer = makeEl('footer', 'fitness-export-footer', '墨页 · 健康记录导出');
+        report.appendChild(footer);
+
+        const frame = makeEl('iframe', 'fitness-export-frame');
+        frame.setAttribute('aria-hidden', 'true');
+        frame.setAttribute('title', '导出打印视图');
+        frame.style.cssText = 'position:fixed;left:-9999px;top:0;width:794px;height:1123px;border:0;visibility:hidden;';
+        document.body.appendChild(frame);
+        const frameWindow = frame.contentWindow;
+        const frameDocument = frameWindow && frameWindow.document;
+        if (!frameDocument) {
+          frame.remove();
+          throw new Error('无法创建独立打印文档');
+        }
+        frameDocument.open();
+        frameDocument.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${snapshot.title}</title><style>${EXPORT_DOC_CSS}</style></head><body>${report.outerHTML}</body></html>`);
+        frameDocument.close();
+        return { frame, printWindow: frameWindow, cleanup: () => frame.remove() };
+      },
+    };
+
+    const BrowserSaveDestination = {
+      save(filename, target) {
+        const printWindow = target.printWindow || window;
+        const printDocument = printWindow.document || document;
+        const previousTitle = printDocument.title;
+        const finish = () => {
+          printDocument.title = previousTitle;
+          target.cleanup();
+          printWindow.removeEventListener('afterprint', finish);
+        };
+        printDocument.title = filename.replace(/\.pdf$/i, '') || '健康记录导出';
+        printWindow.addEventListener('afterprint', finish);
+        window.requestAnimationFrame(() => printWindow.print());
+        return target;
+      },
+    };
+
+    const ExportService = {
+      exportToPdf(options) {
+        const snapshot = ExportSnapshotBuilder.build(options);
+        const target = BrowserPrintRenderer.render(snapshot);
+        BrowserSaveDestination.save(options.filename, target);
+        const result = { snapshot, frame: target.frame, printWindow: target.printWindow };
+        window.FitnessExport.lastResult = result;
+        return result;
+      },
+    };
+
+    const exportButton = document.querySelector('[data-fitness-export]');
+    if (exportButton) {
+      exportButton.addEventListener('click', () => {
+        ExportDialog.open((options) => ExportService.exportToPdf(options));
+      });
+    }
+
+    window.FitnessExport = { ExportDialog, ExportSnapshotBuilder, BrowserPrintRenderer, BrowserSaveDestination, ExportService };
+  }
+
+  const exportDataNode = document.querySelector('[data-fitness-export-data]');
+  if (exportDataNode) {
+    try {
+      initFitnessExport(JSON.parse(exportDataNode.textContent || '{}'));
+    } catch (error) {
+      console.error('导出数据解析失败', error);
+    }
+  }
 })();

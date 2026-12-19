@@ -648,7 +648,7 @@ button {
 }
 
 .fitness-section-title {
-  margin: 0;
+  margin: 0 0 14px;
   color: var(--accent-dark);
   font-family: var(--serif);
   font-size: 18px;
@@ -2522,3 +2522,192 @@ button {
   display: block;
   margin-left: auto;
 }
+
+.fitness-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fitness-head-row .fitness-head {
+  flex: 1;
+  min-width: 0;
+}
+
+.fitness-page-actions {
+  flex: none;
+  margin-top: -28px;
+}
+
+.fitness-page-actions .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 13px;
+}
+
+.fitness-export-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1001;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(12, 26, 28, 0.45);
+  backdrop-filter: blur(2px);
+}
+
+.fitness-export-dialog {
+  width: min(420px, 100%);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 22px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 18px 50px rgba(12, 26, 28, 0.24);
+}
+
+.fitness-export-title {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--accent-dark);
+  font-family: var(--serif);
+  font-size: 18px;
+}
+
+.fitness-export-hint {
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.fitness-export-form {
+  display: grid;
+  gap: 12px;
+}
+
+.fitness-export-form .field {
+  display: grid;
+  gap: 6px;
+}
+
+.fitness-export-form .field > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.fitness-export-form select,
+.fitness-export-form input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+}
+
+.fitness-export-dates {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.fitness-export-dates[hidden] {
+  display: none;
+}
+
+.fitness-export-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+@media (max-width: 560px) {
+  .fitness-page-actions {
+    margin-top: -50px;
+  }
+  .fitness-export-dates {
+    grid-template-columns: 1fr;
+  }
+  .fitness-page-actions .button {
+    padding: 7px 10px;
+    font-size: 12px;
+  }
+}
+
+.fitness-analysis-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1002;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(12, 26, 28, 0.45);
+  backdrop-filter: blur(2px);
+}
+
+.fitness-analysis-dialog {
+  width: min(560px, 100%);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 22px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 18px 50px rgba(12, 26, 28, 0.24);
+}
+
+.fitness-analysis-title {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--accent-dark);
+  font-family: var(--serif);
+  font-size: 18px;
+}
+
+.fitness-analysis-meta {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.fitness-analysis-status {
+  padding: 12px;
+  border-radius: 8px;
+  background: rgba(0, 174, 236, 0.08);
+  color: #007d9e;
+  font-size: 12px;
+}
+
+.fitness-analysis-result {
+  max-height: 52vh;
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(242, 248, 246, 0.6);
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+
+.fitness-analysis-disclaimer {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.fitness-analysis-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+}
+
