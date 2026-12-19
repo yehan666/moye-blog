@@ -822,7 +822,7 @@ function fitnessChartSvg(records, metric) {
     const boxY = c.y > boxH + 14 ? c.y - boxH - 8 : c.y + 10;
     return `<g class="fitness-point" tabindex="0">
       <circle class="fitness-hit" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="10"></circle>
-      <circle class="fitness-dot" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="2.2"></circle>
+      <circle class="fitness-dot" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4.2"></circle>
       <g class="fitness-tooltip" transform="translate(${boxX.toFixed(1)},${boxY.toFixed(1)})">
         <rect width="${boxW.toFixed(1)}" height="${boxH}" rx="6" fill="rgba(24,32,40,0.92)"></rect>
         <text x="9" y="14" font-size="12" fill="#e8eef2">${escapeHtml(dateText)}</text>

@@ -637,6 +637,14 @@ button {
 .fitness-form {
   display: grid;
   gap: 12px;
+  min-width: 0;
+}
+
+.fitness-form > *,
+.fitness-field-group,
+.fitness-chart-group,
+.fitness-field {
+  min-width: 0;
 }
 
 .fitness-section-title {
@@ -661,7 +669,7 @@ button {
 }
 
 .fitness-ocr-row .fitness-ocr-notice {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   align-items: center;
   flex-wrap: nowrap;
@@ -913,6 +921,8 @@ button {
 
 .fitness-chart-svg .fitness-dot {
   fill: #00aeec;
+  stroke: #fff;
+  stroke-width: 1.4;
 }
 
 .fitness-chart-svg .fitness-hit {
@@ -1201,6 +1211,12 @@ button {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
   gap: clamp(14px, 2.2vw, 28px);
   align-items: start;
+  min-width: 0;
+}
+
+.fitness-page-form,
+.fitness-page-data {
+  min-width: 0;
 }
 
 .fitness-page-form {
@@ -1262,11 +1278,10 @@ button {
   .fitness-page .fitness-head h2 {
     font-size: 24px;
   }
-  .fitness-fields {
-    grid-template-columns: 1fr;
-  }
+  .fitness-fields,
+  .fitness-inline-fields,
   .fitness-chart-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .fitness-chart {
     padding: 9px 11px;
