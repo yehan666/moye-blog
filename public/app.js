@@ -90,7 +90,7 @@
     { key: 'calcium', label: '钙质', aliases: ['钙质', '血钙', '钙', 'calcium'], min: 0, max: 10 },
     { key: 'basalMetabolism', label: '基础代谢', aliases: ['基础代谢', '基础代谢率', 'bmr', 'basal'], min: 300, max: 6000 },
     { key: 'totalEnergyExpenditure', label: '总能量消耗', aliases: ['总能量消耗', '每日能量消耗', '能量消耗', '总消耗', 'tdee', 'total energy'], min: 500, max: 9000 },
-    { key: 'bodyAge', label: '身体年龄', aliases: ['身体年龄', '体龄', 'body age'], min: 5, max: 100 },
+    { key: 'bodyAge', label: '身体年龄', aliases: ['身体年龄', '身体年令', '体龄', 'body age'], min: 5, max: 100 },
     { key: 'bodyScore', label: '身体评分', aliases: ['评分', '得分', '健康评分', '综合评分', 'score'], min: 0, max: 100 },
     { key: 'weight', label: '体重', aliases: ['体重', 'weight'], min: 20, max: 300 },
     { key: 'fatMass', label: '脂肪量', aliases: ['脂肪量', '脂肪重量', 'fat mass'], min: 0, max: 100 },
@@ -293,12 +293,19 @@
         if (value !== null) found[label.key] = value;
       }
     }
+    if (found.bodyAge === undefined) {
+      const ageLine = lines.find((line) =>
+        /年龄|体龄|body\s*age/i.test(line) && !/性别|身高/.test(line) && /\d/.test(line));
+      const ageMatch = ageLine && ageLine.match(/(\d+(?:\.\d+)?)/);
+      const ageValue = ageMatch ? Number(ageMatch[1]) : NaN;
+      if (Number.isFinite(ageValue) && ageValue >= 5 && ageValue <= 100) found.bodyAge = ageValue;
+    }
     const bodyType = parseBodyType(normalized);
     if (bodyType) found.bodyType = bodyType;
     return found;
   }
 
-  // 从识别文字中解析录入时间，返回「YYYY年M月D日 HH:mm」格式
+  // 从识别文字中解析测量时间，返回「YYYY年M月D日 HH:mm」格式
   function parseRecordedAt(text) {
     const normalized = normalizeOcrText(text);
     const pad = (n) => String(n).padStart(2, '0');
@@ -320,18 +327,59 @@
     return null;
   }
 
+  function showFitnessDialog(message) {
+    const overlay = document.createElement('div');
+    overlay.className = 'fitness-dialog-overlay';
+    const dialog = document.createElement('div');
+    dialog.className = 'fitness-dialog';
+    dialog.setAttribute('role', 'alertdialog');
+    dialog.setAttribute('aria-modal', 'true');
+    const title = document.createElement('strong');
+    title.textContent = '测量时间重复';
+    const text = document.createElement('p');
+    text.textContent = message || '同一测量时间已存在记录，请修改测量时间后重试。';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button button-small';
+    button.textContent = '知道了';
+
+    const close = () => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKeyDown);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') close();
+    };
+    button.addEventListener('click', close);
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) close();
+    });
+    document.addEventListener('keydown', onKeyDown);
+
+    dialog.append(title, text, button);
+    overlay.appendChild(dialog);
+    document.body.appendChild(overlay);
+    button.focus();
+  }
+
   // 暴露给测试与调试使用
-  window.FitnessOcr = { parseFitnessText, parseRecordedAt, normalizeOcrText, editDistance, commonChars, findLabelsInLine, METRICS, BODY_TYPES };
+  window.FitnessOcr = { parseFitnessText, parseRecordedAt, normalizeOcrText, editDistance, commonChars, findLabelsInLine, METRICS, BODY_TYPES, showFitnessDialog };
 
   const fitnessForm = document.querySelector('[data-fitness-form]');
   if (fitnessForm) {
+    if (fitnessForm.dataset.fitnessDuplicate === 'true') {
+      const duplicateMessage = Array.from(document.querySelectorAll('.errors li'))
+        .map((item) => item.textContent.trim())
+        .find((text) => text.includes('测量时间已存在'));
+      showFitnessDialog(duplicateMessage);
+    }
     const imageInput = fitnessForm.querySelector('[data-fitness-image]');
     const status = fitnessForm.querySelector('[data-fitness-status]');
     const sourceInput = fitnessForm.querySelector('[data-fitness-source]');
     const csrfInput = fitnessForm.querySelector('[name="csrf"]');
     const ocrEnabled = fitnessForm.dataset.ocrEnabled === 'true';
 
-    // 识别成功后自动回填：录入时间 + 各项指标，返回回填数量与名称
+    // 识别成功后自动回填：测量时间 + 各项指标，返回回填数量与名称
     function applyParsed(found, text) {
       let filled = 0;
       const names = [];
@@ -340,7 +388,7 @@
       if (timeField && recordedAt) {
         timeField.value = recordedAt;
         filled += 1;
-        names.push('录入时间');
+        names.push('测量时间');
       }
       for (const metric of METRICS) {
         const field = fitnessForm.elements[metric.key];
@@ -360,6 +408,12 @@
       }
       if (sourceInput) sourceInput.value = 'image';
       return { filled, names };
+    }
+
+    function expandFitnessGroups() {
+      document.querySelectorAll('[data-fitness-collapse]').forEach((group) => {
+        group.open = true;
+      });
     }
 
     // 读取图片为 data URL，交给服务端大模型识别
@@ -436,10 +490,14 @@
         const text = texts.join('\n');
         const found = parseFitnessText(text);
         const { filled, names } = applyParsed(found, text);
+        expandFitnessGroups();
         const prefix = failed.length ? `已跳过 ${failed.length} 张识别失败的图片；` : '';
+        const missingAgeHint = found.bodyAge === undefined
+          ? ' 身体年龄未识别，请手工填写或重新上传身体参数图片。'
+          : '';
         status.textContent = filled
-          ? `${prefix}已识别 ${texts.length} 张图片，自动回填 ${filled} 项：${names.join('、')}。请核对后保存。`
-          : `${prefix}已识别 ${texts.length} 张图片，但未匹配到内容，请手工填写各项指标。`;
+          ? `${prefix}已识别 ${texts.length} 张图片，自动回填 ${filled} 项：${names.join('、')}。请核对后保存。${missingAgeHint}`
+          : `${prefix}已识别 ${texts.length} 张图片，但未匹配到内容，请手工填写各项指标。${missingAgeHint}`;
       });
     }
   }

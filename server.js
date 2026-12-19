@@ -95,12 +95,12 @@ let comments = readJson(COMMENTS_FILE, []);
 let likes = readJson(LIKES_FILE, []);
 let fitnessRecords = readJson(FITNESS_FILE, []);
 
-// 三类指标平行：身体参数（指数）、体型分析（分类）、身体成分（质量与水分）
+// 三类指标平行：体型分析（分类与评分）、身体参数（指数）、身体成分（质量与水分）
 // range 为通用参考范围，仅供对照；normalMin/normalMax 用于画绿色正常范围虚线
 // excellentMin/excellentMax 用于把指标标为优秀，应为正常范围的子集
 const FITNESS_CATEGORIES = [
-  { key: 'parameters', label: '身体参数' },
   { key: 'bodyType', label: '体型分析' },
+  { key: 'parameters', label: '身体参数' },
   { key: 'composition', label: '身体成分' },
 ];
 
@@ -117,8 +117,9 @@ const FITNESS_METRICS = [
   { key: 'calcium', label: '钙质', category: 'parameters', unit: 'kg', step: '0.01', range: '' },
   { key: 'basalMetabolism', label: '基础代谢', category: 'parameters', unit: 'kcal', step: '1', range: '女 1200–1500 · 男 1500–2000', normalMin: 1200, normalMax: 2000, excellentMin: 1500, excellentMax: 2000 },
   { key: 'totalEnergyExpenditure', label: '总能量消耗', category: 'parameters', unit: 'kcal', step: '1', range: '成人约 2000–3000', normalMin: 2000, normalMax: 3000, excellentMin: 2400, excellentMax: 3000 },
-  { key: 'bodyAge', label: '身体年龄', category: 'parameters', unit: '岁', step: '0.1', range: '不高于实际年龄为佳' },
-  { key: 'bodyScore', label: '身体评分', category: 'parameters', unit: '分', step: '0.1', range: '≥80 良好', normalMin: 80, normalMax: 100, excellentMin: 90, excellentMax: 100 },
+  { key: 'bodyAge', label: '身体年龄', category: 'parameters', unit: '', step: '0.1', range: '不高于实际年龄为佳' },
+  // 体型分析
+  { key: 'bodyScore', label: '身体评分', category: 'bodyType', unit: '', step: '0.1', range: '≥80 良好', normalMin: 80, normalMax: 100, excellentMin: 90, excellentMax: 100 },
   // 身体成分
   { key: 'weight', label: '体重', category: 'composition', unit: 'kg', step: '0.1', range: '' },
   { key: 'fatMass', label: '脂肪量', category: 'composition', unit: 'kg', step: '0.1', range: '' },
@@ -427,7 +428,7 @@ function validateComment(body) {
   return { content, errors };
 }
 
-// 解析录入时间：中文「YYYY年M月D日 HH:mm」、空格/T 分隔、ISO，兼容旧格式
+// 解析测量时间：中文「YYYY年M月D日 HH:mm」、空格/T 分隔、ISO，兼容旧格式
 function parseRecordedAtInput(raw) {
   const s = String(raw || '').trim();
   if (!s) return new Date();
@@ -448,7 +449,7 @@ function validateFitness(body) {
   const errors = [];
   const rawTime = String(body.recordedAt || '').trim();
   const date = rawTime ? parseRecordedAtInput(rawTime) : new Date();
-  if (Number.isNaN(date.getTime())) errors.push('录入时间不正确。');
+  if (Number.isNaN(date.getTime())) errors.push('测量时间不正确。');
 
   const metrics = {};
   let count = 0;
@@ -502,6 +503,15 @@ function formatFitnessDate(iso) {
   if (Number.isNaN(date.getTime())) return '';
   const pad = (n) => String(n).padStart(2, '0');
   return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function hasDuplicateFitnessTime(userId, recordedAt, excludeId = null) {
+  const key = formatFitnessDate(recordedAt);
+  if (!key) return false;
+  return fitnessRecords.some((record) =>
+    record.userId === userId
+    && record.id !== excludeId
+    && formatFitnessDate(record.recordedAt) === key);
 }
 
 function excerpt(content, max = 116) {
@@ -629,7 +639,7 @@ async function callOcrModel(dataUrl, model) {
             content: [
               {
                 type: 'text',
-                text: '请先观察体型分析区域，判断当前高亮或选中的体型，并在输出第一行严格写成「选中体型：XXX」，只写选中的那一个，不要列出其他体型选项。然后按原有行序完整输出图片中其余可见文字和数字，指标名称后请紧跟该指标的数值，参考范围放在数值之后的括号内，不要把标签和数值拆成两行表格；尤其不要遗漏身体年龄、身体评分、各项指标及参考范围，保留小数点，不要翻译、不要总结、不要添加解释。如果图片上有日期或时间，请用「测量时间：YYYY-MM-DD HH:mm」单独输出一行。',
+                text: '请先观察体型分析区域，判断当前高亮或选中的体型，并在输出第一行严格写成「选中体型：XXX」，只写选中的那一个，不要列出其他体型选项。然后请逐项输出身体参数与身体成分区域的每个指标，每项单独一行，格式「指标名称：数值（参考范围）状态」，不要把标签和数值拆成两行表格，尤其不要省略身体年龄和身体评分；其余可见文字按原有行序输出，保留小数点，不要翻译、不要总结、不要添加解释。如果图片上有日期或时间，请用「测量时间：YYYY-MM-DD HH:mm」单独输出一行。',
               },
               { type: 'image_url', image_url: { url: dataUrl } },
             ],
@@ -843,8 +853,9 @@ function fitnessChartSvg(records, metric) {
   </svg>`;
 }
 
-function fitnessPanelPieces(ctx, url, values = {}, editing = null) {
+function fitnessPanelPieces(ctx, url, values = {}, editing = null, errors = []) {
   const user = currentUser(ctx);
+  const duplicateTime = errors.some((error) => error.includes('测量时间已存在'));
   const records = fitnessRecordsForUser(user.id);
   const recordedAt = values.recordedAt !== undefined ? values.recordedAt : formatFitnessDate(new Date());
   const physiologicalAge = values.physiologicalAge === undefined || values.physiologicalAge === null
@@ -857,15 +868,27 @@ function fitnessPanelPieces(ctx, url, values = {}, editing = null) {
       const options = ['<option value="">未选择</option>']
         .concat(BODY_TYPES.map((type) => `<option value="${escapeHtml(type)}"${selected === type ? ' selected' : ''}>${escapeHtml(type)}</option>`))
         .join('');
+      const items = FITNESS_METRICS.filter((metric) => metric.category === category.key).map((metric) => `
+        <label class="field fitness-field">
+          <span class="fitness-field-head">
+            <span class="fitness-field-name">${escapeHtml(metric.label)}${metric.unit ? ` <small>${escapeHtml(metric.unit)}</small>` : ''}</span>
+            ${metric.range ? `<span class="fitness-range">正常：${escapeHtml(metric.range)}</span>` : ''}
+          </span>
+          <input name="${metric.key}" type="number" step="${metric.step}" min="0" placeholder="可选" value="${values[metric.key] !== undefined ? escapeHtml(values[metric.key]) : ''}">
+        </label>`).join('');
       return `<section class="fitness-field-group">
-        <h4>${escapeHtml(category.label)}</h4>
-        <label class="field">
-          <span>当前体型</span>
-          <select name="bodyType" data-fitness-body-type>${options}</select>
-        </label>
+        <h4 class="fitness-group-title">${escapeHtml(category.label)}</h4>
+        <div class="fitness-inline-fields">
+          <label class="field fitness-field">
+            <span class="fitness-field-head"><span class="fitness-field-name">当前体型</span></span>
+            <select name="bodyType" data-fitness-body-type>${options}</select>
+          </label>
+          ${items}
+        </div>
       </section>`;
     }
-    const items = FITNESS_METRICS.filter((metric) => metric.category === category.key).map((metric) => `
+    const categoryMetrics = FITNESS_METRICS.filter((metric) => metric.category === category.key);
+    const items = categoryMetrics.map((metric) => `
       <label class="field fitness-field">
         <span class="fitness-field-head">
           <span class="fitness-field-name">${escapeHtml(metric.label)}${metric.unit ? ` <small>${escapeHtml(metric.unit)}</small>` : ''}</span>
@@ -873,21 +896,29 @@ function fitnessPanelPieces(ctx, url, values = {}, editing = null) {
         </span>
         <input name="${metric.key}" type="number" step="${metric.step}" min="0" placeholder="可选" value="${values[metric.key] !== undefined ? escapeHtml(values[metric.key]) : ''}">
       </label>`).join('');
-    return `<section class="fitness-field-group">
-      <h4>${escapeHtml(category.label)}</h4>
+    const hasValues = categoryMetrics.some((metric) => values[metric.key] !== undefined && values[metric.key] !== '');
+    return `<details class="fitness-field-group fitness-collapsible" data-fitness-collapse${hasValues ? ' open' : ''}>
+      <summary class="fitness-group-title">${escapeHtml(category.label)}</summary>
       <div class="fitness-fields">${items}</div>
-    </section>`;
+    </details>`;
   }).join('');
 
   const chartGroups = FITNESS_CATEGORIES.map((category) => {
     if (category.key === 'bodyType') {
       const latest = records.length ? records[records.length - 1].bodyType : null;
+      const items = FITNESS_METRICS.filter((metric) => metric.category === category.key).map((metric) => `
+        <div class="fitness-chart">
+          <div class="fitness-chart-head"><strong>${escapeHtml(metric.label)}</strong><span class="fitness-chart-unit">${escapeHtml(metric.unit || '')}</span></div>
+          ${metric.range ? `<div class="fitness-chart-range-note">正常参考：${escapeHtml(metric.range)}</div>` : ''}
+          ${fitnessChartSvg(records, metric)}
+        </div>`).join('');
       return `<section class="fitness-chart-group">
-        <h4>${escapeHtml(category.label)}</h4>
+        <h4 class="fitness-group-title">${escapeHtml(category.label)}</h4>
         <div class="fitness-bodytype-card">
           <span>最近体型</span>
           <strong>${latest ? escapeHtml(latest) : '未记录'}</strong>
         </div>
+        ${items ? `<div class="fitness-chart-grid">${items}</div>` : ''}
       </section>`;
     }
     const items = FITNESS_METRICS.filter((metric) => metric.category === category.key).map((metric) => `
@@ -896,10 +927,10 @@ function fitnessPanelPieces(ctx, url, values = {}, editing = null) {
         ${metric.range ? `<div class="fitness-chart-range-note">正常参考：${escapeHtml(metric.range)}</div>` : ''}
         ${fitnessChartSvg(records, metric)}
       </div>`).join('');
-    return `<section class="fitness-chart-group">
-      <h4>${escapeHtml(category.label)}</h4>
+    return `<details class="fitness-chart-group fitness-collapsible" data-fitness-collapse${records.length ? ' open' : ''}>
+      <summary class="fitness-group-title">${escapeHtml(category.label)}</summary>
       <div class="fitness-chart-grid">${items}</div>
-    </section>`;
+    </details>`;
   }).join('');
 
   const history = records.slice().reverse().map((record) => {
@@ -971,24 +1002,27 @@ function fitnessPanelPieces(ctx, url, values = {}, editing = null) {
   const submitLabel = editing ? '更新记录' : '保存健身记录';
   const cancelLink = editing ? '<a class="button button-small button-ghost" href="/fitness">取消编辑</a>' : '';
 
-  const form = `<form class="fitness-form" id="record-form" method="post" action="${formAction}" data-fitness-form data-ocr-enabled="${OCR_ENABLED ? 'true' : 'false'}" data-ocr-max-files="${OCR_MAX_FILES}" data-ocr-max-bytes="${OCR_MAX_IMAGE_BYTES}">
+  const form = `<form class="fitness-form" id="record-form" method="post" action="${formAction}" data-fitness-form data-ocr-enabled="${OCR_ENABLED ? 'true' : 'false'}" data-ocr-max-files="${OCR_MAX_FILES}" data-ocr-max-bytes="${OCR_MAX_IMAGE_BYTES}" data-fitness-duplicate="${duplicateTime ? 'true' : 'false'}">
       ${csrfInput(ctx)}
       <input type="hidden" name="returnTo" value="${escapeHtml(returnTo)}">
       <input type="hidden" name="source" value="${editing && editing.source === 'image' ? 'image' : 'manual'}" data-fitness-source>
-      ${ocrNotice}
-      <div class="fitness-upload">
+      <h3 class="fitness-section-title">指标录入</h3>
+      <div class="fitness-ocr-row">
         <label class="button button-small button-ghost" for="fitness-image">选择图片识别（可多选）</label>
         <input id="fitness-image" type="file" accept="image/*" multiple data-fitness-image hidden>
-        <span class="fitness-status" data-fitness-status>可一次选择多张图片，上传后自动回填时间与指标</span>
+        ${ocrNotice}
       </div>
-      <label class="field">
-        <span>录入时间</span>
-        <input name="recordedAt" type="text" inputmode="numeric" placeholder="例如：2026年12月19日 12:32" value="${escapeHtml(recordedAt)}" required>
-      </label>
-      <label class="field">
-        <span>生理年龄 <small>选填，用于判断身体年龄</small></span>
-        <input name="physiologicalAge" type="number" step="0.1" min="1" placeholder="选填" value="${escapeHtml(physiologicalAge)}">
-      </label>
+      <span class="fitness-status" data-fitness-status></span>
+      <div class="fitness-inline-fields">
+        <label class="field">
+          <span>测量时间</span>
+          <input name="recordedAt" type="text" inputmode="numeric" placeholder="例如：2026年12月19日 12:32" value="${escapeHtml(recordedAt)}" required>
+        </label>
+        <label class="field">
+          <span>生理年龄 <small>选填，用于判断身体年龄</small></span>
+          <input name="physiologicalAge" type="number" step="0.1" min="1" placeholder="选填" value="${escapeHtml(physiologicalAge)}">
+        </label>
+      </div>
       ${fieldGroups}
       <div class="fitness-form-actions">
         <button class="button button-block" type="submit">${submitLabel}</button>
@@ -997,13 +1031,13 @@ function fitnessPanelPieces(ctx, url, values = {}, editing = null) {
     </form>`;
 
   const chartsBlock = `<div class="fitness-charts">
-      <h3>指标趋势</h3>
+      <h3 class="fitness-section-title">指标趋势</h3>
       ${chartGroups}
     </div>`;
 
   const historyBlock = `<details class="fitness-history" id="records" data-fitness-records>
       <summary class="fitness-records-header">
-        <span class="fitness-records-title">记录列表</span>
+        <span class="fitness-section-title">记录列表</span>
         <span class="fitness-records-count">${records.length} 条</span>
       </summary>
       ${history ? `<ul class="fitness-record-list">${history}</ul>` : '<p class="fitness-empty">还没有记录。</p>'}
@@ -1024,7 +1058,7 @@ function renderFitnessPanel(ctx, url, values = {}) {
 }
 
 function renderFitnessPage(ctx, url, values = {}, errors = [], editing = null) {
-  const { head, form, chartsBlock, historyBlock } = fitnessPanelPieces(ctx, url, values, editing);
+  const { head, form, chartsBlock, historyBlock } = fitnessPanelPieces(ctx, url, values, editing, errors);
   return layout({
     title: '健身记录',
     ctx,
@@ -1656,6 +1690,9 @@ async function handleRequest(req, res) {
     if (!user) return;
 
     const result = validateFitness(body);
+    if (!result.errors.length && hasDuplicateFitnessTime(user.id, result.recordedAt)) {
+      result.errors.push('同一测量时间已存在记录，请修改测量时间后重试。');
+    }
     const requestedReturn = String(body.returnTo || '');
     const returnTo = /^\/posts(?:\/new|\/[a-zA-Z0-9-]+\/edit)$|^\/fitness$/.test(requestedReturn)
       ? requestedReturn
@@ -1696,6 +1733,9 @@ async function handleRequest(req, res) {
     }
 
     const result = validateFitness(body);
+    if (!result.errors.length && hasDuplicateFitnessTime(user.id, result.recordedAt, id)) {
+      result.errors.push('同一测量时间已存在记录，请修改测量时间后重试。');
+    }
     if (result.errors.length) {
       return sendHtml(res, 400, renderFitnessPage(ctx, url, body, result.errors, record), ctx);
     }
