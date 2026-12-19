@@ -13,14 +13,51 @@ const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const POSTS_FILE = path.join(DATA_DIR, 'posts.json');
 const COMMENTS_FILE = path.join(DATA_DIR, 'comments.json');
 const LIKES_FILE = path.join(DATA_DIR, 'likes.json');
+const FITNESS_FILE = path.join(DATA_DIR, 'fitness.json');
 const SECRET_FILE = path.join(DATA_DIR, 'secret.key');
 const CSS_FILE = path.join(ROOT_DIR, 'public', 'styles.css');
 const JS_FILE = path.join(ROOT_DIR, 'public', 'app.js');
 const CSS_VERSION = fs.statSync(CSS_FILE).mtimeMs;
 const JS_VERSION = fs.statSync(JS_FILE).mtimeMs;
 
+// 零依赖读取项目根目录 .env（已被 .gitignore 忽略）；已存在的环境变量优先
+function loadEnvFile() {
+  const envFile = path.join(ROOT_DIR, '.env');
+  let text;
+  try {
+    text = fs.readFileSync(envFile, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq < 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    if (!key || Object.prototype.hasOwnProperty.call(process.env, key)) continue;
+    let value = trimmed.slice(eq + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    process.env[key] = value;
+  }
+}
+loadEnvFile();
+
 const SESSION_MAX_AGE = 1000 * 60 * 60 * 24 * 7;
 const MAX_BODY_SIZE = 8 * 1024 * 1024;
+
+// 图片识别（大模型）：密钥仅从环境变量读取，绝不写入代码或数据文件
+const OCR_API_KEY = String(process.env.OCR_API_KEY || '').trim();
+const OCR_MODEL = String(process.env.OCR_MODEL || 'glm-4.6v-flash');
+const OCR_ENDPOINT = String(process.env.OCR_ENDPOINT || 'https://open.bigmodel.cn/api/paas/v4/chat/completions');
+const OCR_PROVIDER = '智谱 BigModel';
+const OCR_ENABLED = Boolean(OCR_API_KEY);
+const OCR_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const OCR_MAX_FILES = 6;
+const OCR_TIMEOUT_MS = 30000;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -56,6 +93,41 @@ let users = readJson(USERS_FILE, []);
 let posts = readJson(POSTS_FILE, []);
 let comments = readJson(COMMENTS_FILE, []);
 let likes = readJson(LIKES_FILE, []);
+let fitnessRecords = readJson(FITNESS_FILE, []);
+
+// 三类指标平行：身体参数（指数）、体型分析（分类）、身体成分（质量与水分）
+// range 为通用参考范围，仅供对照；normalMin/normalMax 用于画绿色正常范围虚线
+// excellentMin/excellentMax 用于把指标标为优秀，应为正常范围的子集
+const FITNESS_CATEGORIES = [
+  { key: 'parameters', label: '身体参数' },
+  { key: 'bodyType', label: '体型分析' },
+  { key: 'composition', label: '身体成分' },
+];
+
+const BODY_TYPES = ['健壮', '强壮', '壮硕', '偏胖', '矫健', '匀称', '肥胖', '严重肥胖', '消瘦', '偏瘦', '虚胖', '严重虚胖'];
+
+const FITNESS_METRICS = [
+  // 身体参数
+  { key: 'bodyFat', label: '体脂率', category: 'parameters', unit: '%', step: '0.1', range: '男 15–20% · 女 20–25%', normalMin: 15, normalMax: 25, excellentMin: 15, excellentMax: 20 },
+  { key: 'visceralFat', label: '内脏脂肪', category: 'parameters', unit: '', step: '0.1', range: '1–9 正常 · 10–14 偏高 · ≥15 高', normalMin: 1, normalMax: 9, excellentMin: 1, excellentMax: 5 },
+  { key: 'waistHipRatio', label: '腰臀脂肪比', category: 'parameters', unit: '', step: '0.01', range: '男 <0.90 · 女 <0.80', normalMin: 0, normalMax: 0.9, excellentMin: 0, excellentMax: 0.85 },
+  { key: 'skeletalMuscle', label: '骨骼肌', category: 'parameters', unit: 'kg', step: '0.1', range: '' },
+  { key: 'robustIndex', label: '健壮指数', category: 'parameters', unit: '', step: '0.1', range: '19.5–21.5', normalMin: 19.5, normalMax: 21.5, excellentMin: 20, excellentMax: 21.5 },
+  { key: 'bmi', label: '身体质量指数（BMI）', category: 'parameters', unit: '', step: '0.1', range: '18.5–23.9 正常（中国标准）', normalMin: 18.5, normalMax: 23.9, excellentMin: 20, excellentMax: 23 },
+  { key: 'calcium', label: '钙质', category: 'parameters', unit: 'kg', step: '0.01', range: '' },
+  { key: 'basalMetabolism', label: '基础代谢', category: 'parameters', unit: 'kcal', step: '1', range: '女 1200–1500 · 男 1500–2000', normalMin: 1200, normalMax: 2000, excellentMin: 1500, excellentMax: 2000 },
+  { key: 'totalEnergyExpenditure', label: '总能量消耗', category: 'parameters', unit: 'kcal', step: '1', range: '成人约 2000–3000', normalMin: 2000, normalMax: 3000, excellentMin: 2400, excellentMax: 3000 },
+  { key: 'bodyAge', label: '身体年龄', category: 'parameters', unit: '岁', step: '0.1', range: '不高于实际年龄为佳' },
+  { key: 'bodyScore', label: '身体评分', category: 'parameters', unit: '分', step: '0.1', range: '≥80 良好', normalMin: 80, normalMax: 100, excellentMin: 90, excellentMax: 100 },
+  // 身体成分
+  { key: 'weight', label: '体重', category: 'composition', unit: 'kg', step: '0.1', range: '' },
+  { key: 'fatMass', label: '脂肪量', category: 'composition', unit: 'kg', step: '0.1', range: '' },
+  { key: 'leanMass', label: '去脂体重', category: 'composition', unit: 'kg', step: '0.1', range: '' },
+  { key: 'boneMass', label: '骨质', category: 'composition', unit: 'kg', step: '0.01', range: '' },
+  { key: 'muscleMass', label: '肌肉量', category: 'composition', unit: 'kg', step: '0.1', range: '' },
+  { key: 'protein', label: '蛋白质', category: 'composition', unit: 'kg', step: '0.1', range: '' },
+  { key: 'bodyWater', label: '身体水分', category: 'composition', unit: 'kg', step: '0.1', range: '' },
+];
 
 function persistUsers() {
   writeJson(USERS_FILE, users);
@@ -71,6 +143,10 @@ function persistComments() {
 
 function persistLikes() {
   writeJson(LIKES_FILE, likes);
+}
+
+function persistFitness() {
+  writeJson(FITNESS_FILE, fitnessRecords);
 }
 
 function escapeHtml(value = '') {
@@ -181,6 +257,14 @@ function sendHtml(res, status, html, ctx = {}) {
     ...responseHeaders(ctx),
   });
   res.end(html);
+}
+
+function sendJson(res, status, payload, ctx = {}) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    ...responseHeaders(ctx),
+  });
+  res.end(JSON.stringify(payload));
 }
 
 function redirect(res, location, ctx = {}) {
@@ -343,6 +427,65 @@ function validateComment(body) {
   return { content, errors };
 }
 
+// 解析录入时间：中文「YYYY年M月D日 HH:mm」、空格/T 分隔、ISO，兼容旧格式
+function parseRecordedAtInput(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return new Date();
+  const cn = s.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日?\s*(\d{1,2}):(\d{2})$/);
+  if (cn) {
+    const d = new Date(Number(cn[1]), Number(cn[2]) - 1, Number(cn[3]), Number(cn[4]), Number(cn[5]));
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  const plain = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2}):(\d{2}))?$/);
+  if (plain) {
+    const d = new Date(Number(plain[1]), Number(plain[2]) - 1, Number(plain[3]), Number(plain[4] || 0), Number(plain[5] || 0));
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  return new Date(s);
+}
+
+function validateFitness(body) {
+  const errors = [];
+  const rawTime = String(body.recordedAt || '').trim();
+  const date = rawTime ? parseRecordedAtInput(rawTime) : new Date();
+  if (Number.isNaN(date.getTime())) errors.push('录入时间不正确。');
+
+  const metrics = {};
+  let count = 0;
+  for (const metric of FITNESS_METRICS) {
+    const rawValue = String(body[metric.key] === undefined ? '' : body[metric.key]).trim();
+    if (!rawValue) continue;
+    const value = Number(rawValue);
+    if (!Number.isFinite(value) || value < 0) {
+      errors.push(`${metric.label} 需为有效数字。`);
+      continue;
+    }
+    metrics[metric.key] = value;
+    count += 1;
+  }
+  if (!count) errors.push('请至少填写一个健康指标。');
+
+  const rawAge = String(body.physiologicalAge === undefined ? '' : body.physiologicalAge).trim();
+  let physiologicalAge = null;
+  if (rawAge) {
+    const age = Number(rawAge);
+    if (!Number.isFinite(age) || age <= 0) errors.push('生理年龄需为有效数字。');
+    else physiologicalAge = age;
+  }
+
+  const bodyType = String(body.bodyType || '').trim();
+  if (bodyType && !BODY_TYPES.includes(bodyType)) errors.push('体型分析选项无效。');
+
+  return {
+    recordedAt: Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString(),
+    metrics,
+    physiologicalAge,
+    bodyType: bodyType || null,
+    source: body.source === 'image' ? 'image' : 'manual',
+    errors,
+  };
+}
+
 function formatDate(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
@@ -351,6 +494,14 @@ function formatDate(iso) {
     month: 'long',
     day: 'numeric',
   }).format(date);
+}
+
+// 健身记录时间：年、月、日、时、分
+function formatFitnessDate(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function excerpt(content, max = 116) {
@@ -377,6 +528,9 @@ const NOTICE_TEXT = {
   commentDeleted: '评论已删除。',
   liked: '已点赞，感谢你的喜欢。',
   unliked: '已取消点赞。',
+  fitnessCreated: '健身记录已保存。',
+  fitnessUpdated: '健身记录已更新。',
+  fitnessDeleted: '健身记录已删除。',
 };
 
 function noticeHtml(url) {
@@ -394,10 +548,9 @@ function csrfInput(ctx) {
 
 function navHtml(ctx, active) {
   const user = currentUser(ctx);
-  const identityChip = user ? avatarImageHtml(user, user.username) : '';
+  const identityChip = user ? avatarImageHtml(user, initialFor(user.username)) : '';
   const accountMenu = user
-    ? `<span class="user-chip ${user.avatar ? 'user-chip-avatar' : ''}" title="当前用户">${identityChip}</span>
-       <a class="${active === 'account' ? 'active' : ''}" href="/account">账号</a>
+    ? `<a class="user-chip ${user.avatar ? 'user-chip-avatar' : 'user-chip-initial'} ${active === 'account' ? 'active' : ''}" href="/account" title="账号设置：${escapeHtml(user.username)}" aria-label="账号设置">${identityChip}</a>
        <form class="inline-form" method="post" action="/logout">
          ${csrfInput(ctx)}
          <button class="link-button" type="submit">登出</button>
@@ -415,6 +568,7 @@ function navHtml(ctx, active) {
         <nav class="site-nav" aria-label="主导航">
           <a class="${active === 'home' ? 'active' : ''}" href="/">首页</a>
           ${user ? `<a class="${active === 'new' ? 'active' : ''}" href="/posts/new">写文章</a>` : ''}
+          ${user ? `<a class="${active === 'fitness' ? 'active' : ''}" href="/fitness">健康</a>` : ''}
           ${accountMenu}
         </nav>
       </div>
@@ -451,6 +605,441 @@ function errorsHtml(errors = []) {
     <strong>请检查以下问题：</strong>
     <ul>${errors.map((error) => `<li>${escapeHtml(error)}</li>`).join('')}</ul>
   </div>`;
+}
+
+const OCR_FALLBACK_MODEL = String(process.env.OCR_FALLBACK_MODEL || 'glm-4v-flash');
+
+// 用指定模型发起一次识别请求
+async function callOcrModel(dataUrl, model) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), OCR_TIMEOUT_MS);
+  try {
+    const response = await fetch(OCR_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${OCR_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model,
+        thinking: { type: 'disabled' },
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: '请先观察体型分析区域，判断当前高亮或选中的体型，并在输出第一行严格写成「选中体型：XXX」，只写选中的那一个，不要列出其他体型选项。然后按原有行序完整输出图片中其余可见文字和数字，指标名称后请紧跟该指标的数值，参考范围放在数值之后的括号内，不要把标签和数值拆成两行表格；尤其不要遗漏身体年龄、身体评分、各项指标及参考范围，保留小数点，不要翻译、不要总结、不要添加解释。如果图片上有日期或时间，请用「测量时间：YYYY-MM-DD HH:mm」单独输出一行。',
+              },
+              { type: 'image_url', image_url: { url: dataUrl } },
+            ],
+          },
+        ],
+      }),
+      signal: controller.signal,
+    });
+
+    const raw = await response.text();
+    let payload;
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      return { error: `识别服务返回了无法解析的内容（HTTP ${response.status}）。`, status: response.status };
+    }
+    if (!response.ok) {
+      const detail = payload && payload.error && payload.error.message ? String(payload.error.message) : '';
+      return { error: `识别服务请求失败（HTTP ${response.status}）${detail ? `：${detail}` : '。'}`, status: response.status };
+    }
+    const text = payload && payload.choices && payload.choices[0] && payload.choices[0].message
+      ? String(payload.choices[0].message.content || '').trim()
+      : '';
+    if (!text) return { error: '识别服务未返回文字，请换一张更清晰的图片。' };
+    return { text: text.slice(0, 8000), model };
+  } catch (error) {
+    if (error && error.name === 'AbortError') {
+      return { error: '识别超时，请稍后重试或手工填写。' };
+    }
+    return { error: '无法连接识别服务，请检查网络后重试或手工填写。' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 调用大模型识别图片文字。主模型失败（含限流）时自动切换到备选免费模型重试一次。
+async function recognizeImageWithModel(dataUrl) {
+  const match = String(dataUrl || '').match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    return { error: '仅支持 PNG、JPG、WebP 或 GIF 图片。' };
+  }
+  const buffer = Buffer.from(match[2], 'base64');
+  if (!buffer.length) {
+    return { error: '图片内容为空。' };
+  }
+  if (buffer.length > OCR_MAX_IMAGE_BYTES) {
+    return { error: '图片不能超过 4MB，请压缩后重试。' };
+  }
+
+  const primary = await callOcrModel(dataUrl, OCR_MODEL);
+  if (!primary.error) return primary;
+
+  // 仅在网络/解析/内容为空之外的失败、或限流时尝试备选模型
+  const retryable = primary.status === 429 || (primary.status && primary.status >= 500);
+  if (retryable && OCR_FALLBACK_MODEL && OCR_FALLBACK_MODEL !== OCR_MODEL) {
+    const fallback = await callOcrModel(dataUrl, OCR_FALLBACK_MODEL);
+    if (!fallback.error) return fallback;
+    return { error: `${primary.error} 已尝试备选模型但仍失败，请稍后再试。` };
+  }
+  return primary;
+}
+
+function formatNumber(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return '—';
+  return Number.isInteger(number) ? String(number) : String(Number(number.toFixed(2)));
+}
+
+function fitnessRecordsForUser(userId) {
+  return fitnessRecords
+    .filter((record) => record.userId === userId)
+    .sort((a, b) => new Date(a.recordedAt) - new Date(b.recordedAt));
+}
+
+function findFitnessRecord(userId, id) {
+  return fitnessRecords.find((record) => record.userId === userId && record.id === id);
+}
+
+function fitnessValuesFromRecord(record) {
+  const values = { recordedAt: formatFitnessDate(record.recordedAt) };
+  if (record.physiologicalAge !== undefined && record.physiologicalAge !== null) {
+    values.physiologicalAge = record.physiologicalAge;
+  }
+  if (record.bodyType) values.bodyType = record.bodyType;
+  for (const metric of FITNESS_METRICS) {
+    if (record.metrics && record.metrics[metric.key] !== undefined) {
+      values[metric.key] = record.metrics[metric.key];
+    }
+  }
+  return values;
+}
+
+function fitnessMetricStatus(metric, value, record) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return '';
+  if (metric.key === 'bodyAge') {
+    const age = record ? Number(record.physiologicalAge) : NaN;
+    if (!Number.isFinite(age) || age <= 0) return '';
+    if (number < age) return 'excellent';
+    if (number === age) return 'normal';
+    return 'abnormal';
+  }
+  if (Number.isFinite(metric.excellentMin) && Number.isFinite(metric.excellentMax)
+    && number >= metric.excellentMin && number <= metric.excellentMax) return 'excellent';
+  if (!Number.isFinite(metric.normalMin) || !Number.isFinite(metric.normalMax)) return '';
+  return number >= metric.normalMin && number <= metric.normalMax ? 'normal' : 'abnormal';
+}
+
+function fitnessChartSvg(records, metric) {
+  const points = records
+    .map((record) => ({ value: Number(record.metrics[metric.key]), at: record.recordedAt }))
+    .filter((point) => Number.isFinite(point.value));
+  if (!points.length) return '<div class="fitness-empty">暂无数据</div>';
+
+  const width = 320;
+  const height = 108;
+  const plotLeft = 40;
+  const plotRight = width - 22;
+  const plotTop = 18;
+  const plotBottom = height - 22;
+  const plotWidth = plotRight - plotLeft;
+  const plotHeight = plotBottom - plotTop;
+
+  const hasNormal = Number.isFinite(metric.normalMin) && Number.isFinite(metric.normalMax);
+  const values = points.map((point) => point.value);
+  let rawMin = Math.min(...values);
+  let rawMax = Math.max(...values);
+  // 把正常范围纳入纵轴刻度，确保绿色虚线始终可见
+  if (hasNormal) {
+    rawMin = Math.min(rawMin, metric.normalMin);
+    rawMax = Math.max(rawMax, metric.normalMax);
+  }
+  const pad = Math.max((rawMax - rawMin) * 0.12, Math.abs(rawMax) * 0.02, 0.5);
+  const min = rawMin - pad;
+  const max = rawMax + pad;
+  const span = max - min || 1;
+
+  const xAt = (index) => points.length === 1
+    ? (plotLeft + plotRight) / 2
+    : plotLeft + (index / (points.length - 1)) * plotWidth;
+  const yAt = (value) => plotBottom - ((value - min) / span) * plotHeight;
+  const coords = points.map((point, index) => ({
+    ...point,
+    x: xAt(index),
+    y: yAt(point.value),
+  }));
+
+  // 正常范围：浅绿底带 + 上下两条绿色虚线
+  const normalBand = hasNormal
+    ? `<rect x="${plotLeft}" y="${yAt(metric.normalMax).toFixed(1)}" width="${plotWidth}" height="${Math.max(0, yAt(metric.normalMin) - yAt(metric.normalMax)).toFixed(1)}" fill="#3fae6b" fill-opacity="0.07"></rect>`
+    : '';
+  const normalLines = hasNormal
+    ? [metric.normalMin, metric.normalMax].map((value) => {
+        const y = yAt(value).toFixed(1);
+        return `<line x1="${plotLeft}" y1="${y}" x2="${plotRight}" y2="${y}" stroke="#3fae6b" stroke-width="1.5" stroke-dasharray="6 4"></line>`;
+      }).join('')
+    : '';
+
+  // 只有一个数据时画一条横线，多个数据时画折线
+  const line = points.length === 1
+    ? `<line x1="${plotLeft}" y1="${coords[0].y.toFixed(1)}" x2="${plotRight}" y2="${coords[0].y.toFixed(1)}" stroke="#00aeec" stroke-width="2" stroke-linecap="round"></line>`
+    : `<polyline points="${coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ')}" fill="none" stroke="#00aeec" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></polyline>`;
+
+  // 纵轴：三条水平网格线 + 数值刻度
+  const axisTicks = [0, 0.5, 1].map((ratio) => {
+    const value = min + span * ratio;
+    const y = yAt(value);
+    return `<line x1="${plotLeft}" y1="${y.toFixed(1)}" x2="${plotRight}" y2="${y.toFixed(1)}" stroke="#ded8cb" stroke-width="1" stroke-dasharray="3 4"></line>
+      <text x="${plotLeft - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="#778284">${escapeHtml(formatNumber(value))}</text>`;
+  }).join('');
+
+  // 数据点 + 自定义悬浮提示（日期 / 数值），字号 12–13px
+  const measureText = (text) => [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 255 ? 13 : 7.2), 0);
+  const dots = coords.map((c) => {
+    const dateText = formatFitnessDate(c.at);
+    const valueText = `${formatNumber(c.value)}${metric.unit || ''}`;
+    const boxW = Math.min(width - 8, Math.max(measureText(dateText), measureText(valueText) + 34) + 18);
+    const boxH = 34;
+    const boxX = Math.max(4, Math.min(width - 4 - boxW, c.x - boxW / 2));
+    const boxY = c.y > boxH + 14 ? c.y - boxH - 8 : c.y + 10;
+    return `<g class="fitness-point" tabindex="0">
+      <circle class="fitness-hit" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="10"></circle>
+      <circle class="fitness-dot" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="2.2"></circle>
+      <g class="fitness-tooltip" transform="translate(${boxX.toFixed(1)},${boxY.toFixed(1)})">
+        <rect width="${boxW.toFixed(1)}" height="${boxH}" rx="6" fill="rgba(24,32,40,0.92)"></rect>
+        <text x="9" y="14" font-size="12" fill="#e8eef2">${escapeHtml(dateText)}</text>
+        <text x="9" y="28" font-size="13" font-weight="700" fill="#7fe0b0">${escapeHtml(valueText)}</text>
+      </g>
+    </g>`;
+  }).join('');
+
+  // 横轴：首、尾日期与对应数据点中心对齐
+  const axisDate = (iso) => {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return `${date.getMonth() + 1}/${date.getDate()}`;
+  };
+  const axisLabels = coords.length === 1
+    ? `<text x="${coords[0].x.toFixed(1)}" y="${height - 5}" text-anchor="middle" font-size="9" fill="#778284">${escapeHtml(axisDate(coords[0].at))}</text>`
+    : `<text x="${coords[0].x.toFixed(1)}" y="${height - 5}" text-anchor="middle" font-size="9" fill="#778284">${escapeHtml(axisDate(coords[0].at))}</text>
+       <text x="${coords[coords.length - 1].x.toFixed(1)}" y="${height - 5}" text-anchor="middle" font-size="9" fill="#778284">${escapeHtml(axisDate(coords[coords.length - 1].at))}</text>`;
+
+  return `<svg class="fitness-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(metric.label)}趋势图，单位${escapeHtml(metric.unit || '无')}">
+    ${normalBand}
+    ${axisTicks}
+    <line x1="${plotLeft}" y1="${plotBottom}" x2="${plotRight}" y2="${plotBottom}" stroke="#ded8cb" stroke-width="1"></line>
+    ${normalLines}
+    ${line}
+    ${dots}
+    ${axisLabels}
+  </svg>`;
+}
+
+function fitnessPanelPieces(ctx, url, values = {}, editing = null) {
+  const user = currentUser(ctx);
+  const records = fitnessRecordsForUser(user.id);
+  const recordedAt = values.recordedAt !== undefined ? values.recordedAt : formatFitnessDate(new Date());
+  const physiologicalAge = values.physiologicalAge === undefined || values.physiologicalAge === null
+    ? ''
+    : values.physiologicalAge;
+
+  const fieldGroups = FITNESS_CATEGORIES.map((category) => {
+    if (category.key === 'bodyType') {
+      const selected = values.bodyType || '';
+      const options = ['<option value="">未选择</option>']
+        .concat(BODY_TYPES.map((type) => `<option value="${escapeHtml(type)}"${selected === type ? ' selected' : ''}>${escapeHtml(type)}</option>`))
+        .join('');
+      return `<section class="fitness-field-group">
+        <h4>${escapeHtml(category.label)}</h4>
+        <label class="field">
+          <span>当前体型</span>
+          <select name="bodyType" data-fitness-body-type>${options}</select>
+        </label>
+      </section>`;
+    }
+    const items = FITNESS_METRICS.filter((metric) => metric.category === category.key).map((metric) => `
+      <label class="field fitness-field">
+        <span class="fitness-field-head">
+          <span class="fitness-field-name">${escapeHtml(metric.label)}${metric.unit ? ` <small>${escapeHtml(metric.unit)}</small>` : ''}</span>
+          ${metric.range ? `<span class="fitness-range">正常：${escapeHtml(metric.range)}</span>` : ''}
+        </span>
+        <input name="${metric.key}" type="number" step="${metric.step}" min="0" placeholder="可选" value="${values[metric.key] !== undefined ? escapeHtml(values[metric.key]) : ''}">
+      </label>`).join('');
+    return `<section class="fitness-field-group">
+      <h4>${escapeHtml(category.label)}</h4>
+      <div class="fitness-fields">${items}</div>
+    </section>`;
+  }).join('');
+
+  const chartGroups = FITNESS_CATEGORIES.map((category) => {
+    if (category.key === 'bodyType') {
+      const latest = records.length ? records[records.length - 1].bodyType : null;
+      return `<section class="fitness-chart-group">
+        <h4>${escapeHtml(category.label)}</h4>
+        <div class="fitness-bodytype-card">
+          <span>最近体型</span>
+          <strong>${latest ? escapeHtml(latest) : '未记录'}</strong>
+        </div>
+      </section>`;
+    }
+    const items = FITNESS_METRICS.filter((metric) => metric.category === category.key).map((metric) => `
+      <div class="fitness-chart">
+        <div class="fitness-chart-head"><strong>${escapeHtml(metric.label)}</strong><span class="fitness-chart-unit">${escapeHtml(metric.unit || '')}</span></div>
+        ${metric.range ? `<div class="fitness-chart-range-note">正常参考：${escapeHtml(metric.range)}</div>` : ''}
+        ${fitnessChartSvg(records, metric)}
+      </div>`).join('');
+    return `<section class="fitness-chart-group">
+      <h4>${escapeHtml(category.label)}</h4>
+      <div class="fitness-chart-grid">${items}</div>
+    </section>`;
+  }).join('');
+
+  const history = records.slice().reverse().map((record) => {
+    const items = FITNESS_METRICS
+      .filter((metric) => record.metrics && record.metrics[metric.key] !== undefined && record.metrics[metric.key] !== '')
+      .map((metric) => ({
+        metric,
+        label: metric.label,
+        value: record.metrics[metric.key],
+        text: `${formatNumber(record.metrics[metric.key])}${metric.unit || ''}`,
+      }));
+    const chips = items.map((item) => {
+      const status = fitnessMetricStatus(item.metric, item.value, record);
+      const statusClass = status ? ` is-${status}` : '';
+      return `<span class="fitness-record-chip${statusClass}"><em>${escapeHtml(item.label)}</em>${escapeHtml(item.text)}</span>`;
+    }).join('');
+    const bodyTypeChip = record.bodyType
+      ? `<span class="fitness-record-chip fitness-record-chip-type"><em>体型</em>${escapeHtml(record.bodyType)}</span>`
+      : '';
+    const more = '<span class="fitness-record-more" hidden></span>';
+    const recorded = new Date(record.recordedAt);
+    const dayText = Number.isNaN(recorded.getTime())
+      ? formatFitnessDate(record.recordedAt)
+      : `${recorded.getMonth() + 1}月${recorded.getDate()}日`;
+    const subText = Number.isNaN(recorded.getTime())
+      ? ''
+      : `${recorded.getFullYear()} · ${String(recorded.getHours()).padStart(2, '0')}:${String(recorded.getMinutes()).padStart(2, '0')}`;
+    const recordId = encodeURIComponent(record.id);
+    return `<li class="fitness-record">
+      <time class="fitness-record-date" datetime="${escapeHtml(record.recordedAt)}">
+        <span class="fitness-record-day">${escapeHtml(dayText)}</span>
+        <span class="fitness-record-sub">${escapeHtml(subText)}</span>
+      </time>
+      <div class="fitness-record-body">
+        <div class="fitness-record-chips">${bodyTypeChip}${chips}${more}</div>
+      </div>
+      <div class="fitness-record-actions">
+        <a class="fitness-record-action" href="/fitness/records/${recordId}/edit#record-form">编辑</a>
+        <form method="post" action="/fitness/records/${recordId}/delete" data-delete-record-form>
+          ${csrfInput(ctx)}
+          <button class="fitness-record-action fitness-record-action-danger" type="submit">删除</button>
+        </form>
+      </div>
+    </li>`;
+  }).join('');
+
+  const defaultReturnTo = url && url.pathname && /^\/posts(?:\/new|\/[a-zA-Z0-9-]+\/edit)$|^\/fitness$/.test(url.pathname)
+    ? url.pathname
+    : '/posts/new';
+  const returnTo = editing ? '/fitness' : defaultReturnTo;
+
+  const head = `<div class="fitness-head">
+      <span class="eyebrow">FITNESS</span>
+      <h2>健身记录</h2>
+      <p>记录身体数据，查看每项指标随时间的变化。</p>
+    </div>`;
+
+  const ocrNotice = OCR_ENABLED
+    ? `<div class="fitness-ocr-notice" data-ocr-status="ready" title="模型：${escapeHtml(OCR_PROVIDER)} ${escapeHtml(OCR_MODEL)}，繁忙时自动切换 ${escapeHtml(OCR_FALLBACK_MODEL)}。上传图片需要联网，图片会发送至该服务识别，结果自动回填，支持一次选择多张图片。">
+        <strong>图片识别已启用</strong>
+        <span>${escapeHtml(OCR_MODEL)} · 需联网 · 自动回填</span>
+      </div>`
+    : `<div class="fitness-ocr-notice fitness-ocr-notice-off" data-ocr-status="off" title="如需启用，请配置 OCR_API_KEY 环境变量，服务需联网。">
+        <strong>图片识别未启用</strong>
+        <span>可直接手工填写；启用需配置 <code>OCR_API_KEY</code></span>
+      </div>`;
+
+  const formAction = editing ? `/fitness/records/${encodeURIComponent(editing.id)}/edit` : '/fitness';
+  const submitLabel = editing ? '更新记录' : '保存健身记录';
+  const cancelLink = editing ? '<a class="button button-small button-ghost" href="/fitness">取消编辑</a>' : '';
+
+  const form = `<form class="fitness-form" id="record-form" method="post" action="${formAction}" data-fitness-form data-ocr-enabled="${OCR_ENABLED ? 'true' : 'false'}" data-ocr-max-files="${OCR_MAX_FILES}" data-ocr-max-bytes="${OCR_MAX_IMAGE_BYTES}">
+      ${csrfInput(ctx)}
+      <input type="hidden" name="returnTo" value="${escapeHtml(returnTo)}">
+      <input type="hidden" name="source" value="${editing && editing.source === 'image' ? 'image' : 'manual'}" data-fitness-source>
+      ${ocrNotice}
+      <div class="fitness-upload">
+        <label class="button button-small button-ghost" for="fitness-image">选择图片识别（可多选）</label>
+        <input id="fitness-image" type="file" accept="image/*" multiple data-fitness-image hidden>
+        <span class="fitness-status" data-fitness-status>可一次选择多张图片，上传后自动回填时间与指标</span>
+      </div>
+      <label class="field">
+        <span>录入时间</span>
+        <input name="recordedAt" type="text" inputmode="numeric" placeholder="例如：2026年12月19日 12:32" value="${escapeHtml(recordedAt)}" required>
+      </label>
+      <label class="field">
+        <span>生理年龄 <small>选填，用于判断身体年龄</small></span>
+        <input name="physiologicalAge" type="number" step="0.1" min="1" placeholder="选填" value="${escapeHtml(physiologicalAge)}">
+      </label>
+      ${fieldGroups}
+      <div class="fitness-form-actions">
+        <button class="button button-block" type="submit">${submitLabel}</button>
+        ${cancelLink}
+      </div>
+    </form>`;
+
+  const chartsBlock = `<div class="fitness-charts">
+      <h3>指标趋势</h3>
+      ${chartGroups}
+    </div>`;
+
+  const historyBlock = `<details class="fitness-history" id="records" data-fitness-records>
+      <summary class="fitness-records-header">
+        <span class="fitness-records-title">记录列表</span>
+        <span class="fitness-records-count">${records.length} 条</span>
+      </summary>
+      ${history ? `<ul class="fitness-record-list">${history}</ul>` : '<p class="fitness-empty">还没有记录。</p>'}
+    </details>`;
+
+  return { head, form, chartsBlock, historyBlock };
+}
+
+function renderFitnessPanel(ctx, url, values = {}) {
+  if (!currentUser(ctx)) return '';
+  const { head, form, chartsBlock, historyBlock } = fitnessPanelPieces(ctx, url, values);
+  return `<aside class="fitness-panel">
+    ${head}
+    ${form}
+    ${chartsBlock}
+    ${historyBlock}
+  </aside>`;
+}
+
+function renderFitnessPage(ctx, url, values = {}, errors = [], editing = null) {
+  const { head, form, chartsBlock, historyBlock } = fitnessPanelPieces(ctx, url, values, editing);
+  return layout({
+    title: '健身记录',
+    ctx,
+    url,
+    active: 'fitness',
+    content: `
+      <section class="fitness-page">
+        ${head}
+        ${errorsHtml(errors)}
+        <div class="fitness-page-grid">
+          <div class="fitness-page-form">${form}</div>
+          <div class="fitness-page-data">${chartsBlock}${historyBlock}</div>
+        </div>
+      </section>`,
+  });
 }
 
 function postCardHtml(post, ctx, index = 0) {
@@ -693,29 +1282,32 @@ function renderEditor(ctx, url, post = null, errors = [], values = {}) {
     url,
     active: 'new',
     content: `
-      <section class="form-shell editor-shell">
-        <div class="form-heading">
-          <span class="eyebrow">${isEdit ? 'EDIT POST' : 'NEW POST'}</span>
-          <h1>${isEdit ? '编辑文章' : '写一篇新文章'}</h1>
-          <p>只有你可以编辑或删除自己发布的文章。</p>
-        </div>
-        ${errorsHtml(errors)}
-        <form class="stack-form" method="post" action="${action}">
-          ${csrfInput(ctx)}
-          <label class="field">
-            <span>标题</span>
-            <input name="title" type="text" required maxlength="120" value="${escapeHtml(titleValue)}" placeholder="给这篇文章起个名字">
-          </label>
-          <label class="field">
-            <span>正文</span>
-            <textarea name="content" rows="16" required maxlength="20000" placeholder="从这里开始写……">${escapeHtml(contentValue)}</textarea>
-          </label>
-          <div class="form-actions">
-            <a class="button button-ghost" href="${cancelUrl}">取消</a>
-            <button class="button" type="submit">${isEdit ? '保存修改' : '发布文章'}</button>
+      <div class="editor-layout">
+        <section class="form-shell editor-shell">
+          <div class="form-heading">
+            <span class="eyebrow">${isEdit ? 'EDIT POST' : 'NEW POST'}</span>
+            <h1>${isEdit ? '编辑文章' : '写一篇新文章'}</h1>
+            <p>只有你可以编辑或删除自己发布的文章。</p>
           </div>
-        </form>
-      </section>`,
+          ${errorsHtml(errors)}
+          <form class="stack-form" method="post" action="${action}">
+            ${csrfInput(ctx)}
+            <label class="field">
+              <span>标题</span>
+              <input name="title" type="text" required maxlength="120" value="${escapeHtml(titleValue)}" placeholder="给这篇文章起个名字">
+            </label>
+            <label class="field">
+              <span>正文</span>
+              <textarea name="content" rows="16" required maxlength="20000" placeholder="从这里开始写……">${escapeHtml(contentValue)}</textarea>
+            </label>
+            <div class="form-actions">
+              <a class="button button-ghost" href="${cancelUrl}">取消</a>
+              <button class="button" type="submit">${isEdit ? '保存修改' : '发布文章'}</button>
+            </div>
+          </form>
+        </section>
+        ${renderFitnessPanel(ctx, url, values)}
+      </div>`,
   });
 }
 
@@ -909,6 +1501,8 @@ async function handleRequest(req, res) {
   const postLike = pathname.match(/^\/posts\/([^/]+)\/like$/);
   const commentCreate = pathname.match(/^\/posts\/([^/]+)\/comments$/);
   const commentDelete = pathname.match(/^\/comments\/([^/]+)\/delete$/);
+  const fitnessEdit = pathname.match(/^\/fitness\/records\/([^/]+)\/edit$/);
+  const fitnessDelete = pathname.match(/^\/fitness\/records\/([^/]+)\/delete$/);
   const decodeId = (raw) => {
     try {
       return decodeURIComponent(raw);
@@ -1025,15 +1619,104 @@ async function handleRequest(req, res) {
     posts = posts.filter((item) => item.authorId !== user.id);
     comments = comments.filter((item) => item.authorId !== user.id && !ownPostIds.has(item.postId));
     likes = likes.filter((item) => item.userId !== user.id && !ownPostIds.has(item.postId));
+    fitnessRecords = fitnessRecords.filter((item) => item.userId !== user.id);
 
     persistUsers();
     persistPosts();
     persistComments();
     persistLikes();
+    persistFitness();
 
     ctx.session = createSession();
     ctx.setCookie = true;
     return redirect(res, '/?notice=accountDeleted', ctx);
+  }
+
+  if (method === 'GET' && pathname === '/fitness') {
+    const user = requireLogin(ctx, res, url, '登录后才能查看健身记录。');
+    if (!user) return;
+    return sendHtml(res, 200, renderFitnessPage(ctx, url, {}), ctx);
+  }
+
+  if (method === 'POST' && pathname === '/fitness/ocr') {
+    const user = requireLogin(ctx, res, url, '登录后才能使用图片识别。');
+    if (!user) return;
+    if (!OCR_ENABLED) {
+      return sendJson(res, 503, { ok: false, error: '图片识别尚未启用：服务端未配置 OCR_API_KEY。' }, ctx);
+    }
+    const result = await recognizeImageWithModel(String(body.image || ''));
+    if (result.error) {
+      return sendJson(res, 200, { ok: false, error: result.error }, ctx);
+    }
+    return sendJson(res, 200, { ok: true, text: result.text, model: OCR_MODEL }, ctx);
+  }
+
+  if (method === 'POST' && pathname === '/fitness') {
+    const user = requireLogin(ctx, res, url, '登录后才能记录健身数据。');
+    if (!user) return;
+
+    const result = validateFitness(body);
+    const requestedReturn = String(body.returnTo || '');
+    const returnTo = /^\/posts(?:\/new|\/[a-zA-Z0-9-]+\/edit)$|^\/fitness$/.test(requestedReturn)
+      ? requestedReturn
+      : '/posts/new';
+
+    if (result.errors.length) {
+      if (returnTo === '/fitness') {
+        return sendHtml(res, 400, renderFitnessPage(ctx, new URL('/fitness', 'http://localhost'), body, result.errors), ctx);
+      }
+      const editMatch = returnTo.match(/^\/posts\/([^/]+)\/edit$/);
+      const post = editMatch ? findPostById(decodeURIComponent(editMatch[1])) : null;
+      return sendHtml(res, 400, renderEditor(ctx, new URL(returnTo, 'http://localhost'), post, result.errors, body), ctx);
+    }
+
+    fitnessRecords.push({
+      id: crypto.randomUUID(),
+      userId: user.id,
+      recordedAt: result.recordedAt,
+      metrics: result.metrics,
+      physiologicalAge: result.physiologicalAge,
+      bodyType: result.bodyType,
+      source: result.source,
+      createdAt: new Date().toISOString(),
+    });
+    persistFitness();
+    return redirect(res, `${returnTo}?notice=fitnessCreated`, ctx);
+  }
+
+  if (fitnessEdit && (method === 'GET' || method === 'POST')) {
+    const user = requireLogin(ctx, res, url, '登录后才能编辑健身记录。');
+    if (!user) return;
+    const id = decodeId(fitnessEdit[1]);
+    const record = findFitnessRecord(user.id, id);
+    if (!record) return sendHtml(res, 404, renderError(ctx, url, 404, '记录不存在', '该记录不存在或无权访问。'), ctx);
+
+    if (method === 'GET') {
+      return sendHtml(res, 200, renderFitnessPage(ctx, url, fitnessValuesFromRecord(record), [], record), ctx);
+    }
+
+    const result = validateFitness(body);
+    if (result.errors.length) {
+      return sendHtml(res, 400, renderFitnessPage(ctx, url, body, result.errors, record), ctx);
+    }
+    record.recordedAt = result.recordedAt;
+    record.metrics = result.metrics;
+    record.physiologicalAge = result.physiologicalAge;
+    record.bodyType = result.bodyType;
+    persistFitness();
+    return redirect(res, '/fitness?notice=fitnessUpdated#records', ctx);
+  }
+
+  if (method === 'POST' && fitnessDelete) {
+    const user = requireLogin(ctx, res, url, '登录后才能删除健身记录。');
+    if (!user) return;
+    const id = decodeId(fitnessDelete[1]);
+    const record = findFitnessRecord(user.id, id);
+    if (!record) return sendHtml(res, 404, renderError(ctx, url, 404, '记录不存在', '该记录不存在或无权访问。'), ctx);
+
+    fitnessRecords = fitnessRecords.filter((item) => item.id !== id);
+    persistFitness();
+    return redirect(res, '/fitness?notice=fitnessDeleted#records', ctx);
   }
 
   if (method === 'GET' && pathname === '/posts/new') {
