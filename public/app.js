@@ -1,6 +1,79 @@
 'use strict';
 
 (function () {
+  // 全局提示条：所有 .notice 在 5 秒后自动淡出移除（含服务端渲染与前端动态创建）
+  const NOTICE_LIFETIME = 5000;
+  const NOTICE_FADE_MS = 250;
+
+  function clearNoticeTimer(notice) {
+    if (!notice || !notice.dataset.dismissTimer) return;
+    window.clearTimeout(Number(notice.dataset.dismissTimer));
+    delete notice.dataset.dismissTimer;
+  }
+
+  function autoDismissNotice(notice) {
+    if (!notice || notice.dataset.dismissTimer) return;
+    const timer = window.setTimeout(() => {
+      notice.classList.add('is-leaving');
+      window.setTimeout(() => notice.remove(), NOTICE_FADE_MS);
+    }, NOTICE_LIFETIME);
+    notice.dataset.dismissTimer = String(timer);
+  }
+
+  // 页面加载时已存在的提示（服务端 ?notice= 渲染）
+  document.querySelectorAll('.notice').forEach(autoDismissNotice);
+
+  // 博客页写作弹框：点击「开始写作」弹出，AJAX 发布后跳文章详情
+  const writeOverlay = document.querySelector('[data-write-overlay]');
+  if (writeOverlay) {
+    const open = () => {
+      writeOverlay.hidden = false;
+      const titleInput = writeOverlay.querySelector('input[name="title"]');
+      if (titleInput) titleInput.focus();
+    };
+    const close = () => { writeOverlay.hidden = true; };
+
+    document.querySelectorAll('[data-write-trigger]').forEach((btn) => btn.addEventListener('click', open));
+    writeOverlay.querySelectorAll('[data-write-close]').forEach((btn) => btn.addEventListener('click', close));
+    writeOverlay.addEventListener('click', (event) => { if (event.target === writeOverlay) close(); });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !writeOverlay.hidden) close();
+    });
+
+    const form = writeOverlay.querySelector('[data-write-form]');
+    const errorBox = writeOverlay.querySelector('[data-write-error]');
+    const submitBtn = writeOverlay.querySelector('[data-write-submit]');
+    if (form) {
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (errorBox) { errorBox.hidden = true; errorBox.textContent = ''; }
+        if (submitBtn) submitBtn.disabled = true;
+        try {
+          const data = new URLSearchParams(new FormData(form));
+          data.set('auto', '1');
+          const response = await fetch('/posts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: data.toString(),
+          });
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok || !payload.ok) {
+            if (errorBox) {
+              errorBox.textContent = payload.error || '发布失败，请稍后重试。';
+              errorBox.hidden = false;
+            }
+            return;
+          }
+          window.location.href = payload.url;
+        } catch {
+          if (errorBox) { errorBox.textContent = '发布失败，请检查网络后重试。'; errorBox.hidden = false; }
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+        }
+      });
+    }
+  }
+
   const input = document.querySelector('[data-comment-input]');
   if (input) {
     const counter = document.querySelector('[data-comment-count]');
@@ -679,9 +752,17 @@
     });
   }
 
+  const DELETE_FORM_SELECTOR = '[data-delete-record-form], [data-delete-post-form], [data-delete-comment-form]';
+  const DELETE_BUTTON_SELECTOR = [
+    '[data-delete-record-form] button[type="submit"]',
+    '[data-delete-post-form] button[type="submit"]',
+    '[data-delete-comment-form] button[type="submit"]',
+  ].join(', ');
+
   function armDeleteConfirm(form, button) {
     form.dataset.confirming = 'true';
     if (button) {
+      if (!button.dataset.originalLabel) button.dataset.originalLabel = button.textContent;
       button.textContent = '确认删除';
       button.classList.add('is-confirming');
     }
@@ -690,14 +771,14 @@
       if (form.dataset.submitting === 'true') return;
       form.dataset.confirming = '';
       if (button) {
-        button.textContent = '删除';
+        button.textContent = button.dataset.originalLabel || '删除';
         button.classList.remove('is-confirming');
       }
     }, 4000));
   }
 
   document.addEventListener('click', (event) => {
-    const button = event.target.closest('[data-delete-record-form] button[type="submit"]');
+    const button = event.target.closest(DELETE_BUTTON_SELECTOR);
     if (!button) return;
     const form = button.closest('form');
     if (form.dataset.submitting === 'true') {
@@ -715,7 +796,7 @@
   });
 
   document.addEventListener('submit', (event) => {
-    const form = event.target.closest('[data-delete-record-form]');
+    const form = event.target.closest(DELETE_FORM_SELECTOR);
     if (!form || form.dataset.confirming === 'true') return;
     event.preventDefault();
     armDeleteConfirm(form, form.querySelector('button[type="submit"]'));
@@ -725,7 +806,10 @@
     const closeButton = event.target.closest('[data-notice-close]');
     if (!closeButton) return;
     const notice = closeButton.closest('.notice');
-    if (notice) notice.remove();
+    if (notice) {
+      clearNoticeTimer(notice);
+      notice.remove();
+    }
   });
 
   // AI 健康分析：每条记录独立触发，结果只在弹窗中展示，不写入数据文件
@@ -972,6 +1056,7 @@
       const notice = makeEl('div', 'notice', message);
       const page = document.querySelector('.container.page');
       if (page) page.prepend(notice);
+      autoDismissNotice(notice);
       return notice;
     };
 
@@ -1005,6 +1090,7 @@
       notice.appendChild(actions);
       const page = document.querySelector('.container.page');
       if (page) page.prepend(notice);
+      autoDismissNotice(notice);
       return notice;
     };
     const ExportService = {

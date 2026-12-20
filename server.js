@@ -478,7 +478,8 @@ function commentsForPost(postId) {
 function requireLogin(ctx, res, url, detail = '登录后才能进行此操作。') {
   const user = currentUser(ctx);
   if (!user) {
-    sendHtml(res, 401, renderError(ctx, url, 401, '请先登录', detail), ctx);
+    // 未登录用户只能查看介绍首页，其余入口统一引导回首页
+    redirect(res, '/', ctx);
     return null;
   }
   return user;
@@ -681,7 +682,7 @@ function navHtml(ctx, active) {
         </a>
         <nav class="site-nav" aria-label="主导航">
           <a class="${active === 'home' ? 'active' : ''}" href="/">首页</a>
-          ${user ? `<a class="${active === 'new' ? 'active' : ''}" href="/posts/new">写文章</a>` : ''}
+          ${user ? `<a class="${active === 'blog' ? 'active' : ''}" href="/blog">博客</a>` : ''}
           ${user ? `<a class="${active === 'fitness' ? 'active' : ''}" href="/fitness">健康</a>` : ''}
           ${accountMenu}
         </nav>
@@ -1717,9 +1718,9 @@ function postCardHtml(post, ctx, index = 0) {
         <span class="byline">${escapeHtml(authorName)}</span>
       </span>
       <div class="card-actions">
-        <a class="text-link" href="${postUrl}">阅读全文 →</a>
+        <a class="text-link" href="${postUrl}">阅读全文</a>
         ${owner ? `<a href="${postUrl}/edit">编辑</a>
-        <form class="inline-form" method="post" action="${postUrl}/delete" onsubmit="return confirm('确定删除这篇文章吗？');">
+        <form class="inline-form" method="post" action="${postUrl}/delete" data-delete-post-form>
           ${csrfInput(ctx)}
           <button class="link-button danger" type="submit">删除</button>
         </form>` : ''}
@@ -1728,7 +1729,56 @@ function postCardHtml(post, ctx, index = 0) {
   </article>`;
 }
 
-function renderHome({ list, ctx, url, query }) {
+// 网站介绍首页：未登录用户唯一可访问的页面
+function renderIntro(ctx, url) {
+  const user = currentUser(ctx);
+  return layout({
+    title: '个人生活平台',
+    ctx,
+    url,
+    active: 'home',
+    content: `
+      <section class="intro-hero">
+        <div class="intro-copy">
+          <span class="eyebrow">MOYE · 个人生活平台</span>
+          <h1>记录所思，<em>关照所身</em></h1>
+          <p>墨页把写作与健康记录放在一起：写下想法与故事，也追踪身体的每一次变化。一处安放日常，一处照看自己。</p>
+          <div class="intro-actions">
+            ${user
+              ? `<a class="button" href="/blog">进入博客</a><a class="button button-ghost" href="/fitness">查看健康</a>`
+              : `<a class="button" href="/register">免费注册</a><a class="button button-ghost" href="/login">登录</a>`}
+          </div>
+          <div class="intro-hint">写作 · 记录 · 分析 · 导出</div>
+        </div>
+        <aside class="intro-panel" aria-label="平台概览">
+          <div class="intro-panel-head"><span>关于墨页</span><span>MOYE</span></div>
+          <p>不只是博客，也是你的健康档案。</p>
+          <div class="intro-lines" aria-hidden="true"><i></i><i></i><i></i></div>
+        </aside>
+      </section>
+
+      <section class="intro-modules" aria-label="功能模块">
+        <article class="intro-module">
+          <span class="intro-module-icon">✎</span>
+          <h2>博客</h2>
+          <p>写下想法与故事，支持文章发布、编辑、搜索，以及点赞与评论互动。</p>
+        </article>
+        <article class="intro-module">
+          <span class="intro-module-icon">♡</span>
+          <h2>健康记录</h2>
+          <p>上传体测图片自动识别指标，查看趋势变化，生成 AI 健康分析与 PDF 报告。</p>
+        </article>
+      </section>
+
+      <section class="intro-features" aria-label="平台特点">
+        <div><strong>一处记录</strong><span>文字与身体数据集中管理</span></div>
+        <div><strong>智能识别</strong><span>图片自动回填多项健康指标</span></div>
+        <div><strong>长久留存</strong><span>本地数据安静保存，随时导出</span></div>
+      </section>`,
+  });
+}
+
+function renderBlog({ list, ctx, url, query }) {
   const user = currentUser(ctx);
   const keyword = query.trim().toLowerCase();
   const visible = keyword
@@ -1742,14 +1792,14 @@ function renderHome({ list, ctx, url, query }) {
         <span class="empty-icon">✎</span>
         <h3>${keyword ? '没有找到匹配的文章' : '还没有文章'}</h3>
         <p>${keyword ? '换个关键词试试，或者浏览全部文章。' : '成为第一个写下故事的人。'}</p>
-        ${user ? '<a class="button" href="/posts/new">写第一篇文章</a>' : '<a class="button" href="/register">注册后开始写作</a>'}
+        ${user ? '<button type="button" class="button" data-write-trigger>开始写作</button>' : '<a class="button" href="/register">注册后开始写作</a>'}
       </section>`;
 
   return layout({
-    title: '首页',
+    title: '博客',
     ctx,
     url,
-    active: 'home',
+    active: 'blog',
     content: `
       <section class="hero">
         <div class="hero-copy">
@@ -1757,7 +1807,7 @@ function renderHome({ list, ctx, url, query }) {
           <h1>墨落素笺，<em>字字生花</em></h1>
           <p>一个简单、安静的博客。记录日常、灵感与长文，让每一个念头都有落脚之处。</p>
           <div class="hero-actions">
-            <a class="button" href="${user ? '/posts/new' : '/register'}">${user ? '开始写作' : '免费注册'}</a>
+            ${user ? '<button type="button" class="button" data-write-trigger>开始写作</button>' : '<a class="button" href="/register">免费注册</a>'}
             <a class="button button-ghost" href="#latest">浏览文章</a>
           </div>
           <div class="hero-hint"><span></span>从容记录 · 自由表达 · 长久保存</div>
@@ -1785,7 +1835,7 @@ function renderHome({ list, ctx, url, query }) {
           <h2>${keyword ? `搜索：${escapeHtml(query)}` : '最新文章'}<span class="count-badge">${visible.length} 篇</span></h2>
           <p class="section-subtitle">${keyword ? `与“${escapeHtml(query)}”相关的文章` : '从这里开始，读一段别人的故事。'}</p>
         </div>
-        <form class="search-form" method="get" action="/">
+        <form class="search-form" method="get" action="/blog">
           <span class="search-icon" aria-hidden="true">⌕</span>
           <label class="sr-only" for="q">搜索文章</label>
           <input id="q" name="q" type="search" placeholder="搜索标题或正文" value="${escapeHtml(query)}">
@@ -1793,7 +1843,33 @@ function renderHome({ list, ctx, url, query }) {
         </form>
       </section>
 
-      <div class="post-grid">${cards}</div>`,
+      <div class="post-grid">${cards}</div>
+
+      ${user ? `
+      <div class="write-overlay" data-write-overlay hidden>
+        <div class="write-dialog" role="dialog" aria-modal="true" aria-labelledby="write-dialog-title">
+          <div class="write-dialog-head">
+            <strong id="write-dialog-title">开始写作</strong>
+            <button type="button" class="write-close" data-write-close aria-label="关闭">×</button>
+          </div>
+          <form class="write-form" data-write-form method="post" action="/posts">
+            ${csrfInput(ctx)}
+            <label class="field">
+              <span>标题</span>
+              <input name="title" type="text" required maxlength="120" placeholder="给这篇文章起个名字">
+            </label>
+            <label class="field">
+              <span>正文</span>
+              <textarea name="content" rows="12" required maxlength="20000" placeholder="从这里开始写……"></textarea>
+            </label>
+            <p class="write-error" data-write-error hidden></p>
+            <div class="write-actions">
+              <button type="button" class="button button-ghost" data-write-close>取消</button>
+              <button type="submit" class="button" data-write-submit>发布文章</button>
+            </div>
+          </form>
+        </div>
+      </div>` : ''}`,
   });
 }
 
@@ -2006,7 +2082,6 @@ function renderEditor(ctx, url, post = null, errors = [], values = {}) {
             </div>
           </form>
         </section>
-        ${renderFitnessPanel(ctx, url, values)}
       </div>`,
   });
 }
@@ -2023,7 +2098,7 @@ function commentHtml(comment, ctx, post) {
         <time datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatDate(comment.createdAt))}</time>
       </div>
       <p>${escapeHtml(comment.content).replace(/\n/g, '<br>')}</p>
-      ${canDelete ? `<form class="inline-form comment-actions" method="post" action="/comments/${encodeURIComponent(comment.id)}/delete" onsubmit="return confirm('确定删除这条评论吗？');">
+      ${canDelete ? `<form class="inline-form comment-actions" method="post" action="/comments/${encodeURIComponent(comment.id)}/delete" data-delete-comment-form>
         ${csrfInput(ctx)}
         <button class="link-button danger" type="submit">删除</button>
       </form>` : ''}
@@ -2099,10 +2174,10 @@ function renderPostPage(post, ctx, url, commentErrors = [], commentValues = {}) 
     title: post.title,
     ctx,
     url,
-    active: 'home',
+    active: 'blog',
     content: `
       <article class="article">
-        <a class="back-link" href="/">← 返回文章列表</a>
+        <a class="back-link" href="/blog">← 返回文章列表</a>
         <header class="article-head">
           <span class="tag">随笔</span>
           <h1>${escapeHtml(post.title)}</h1>
@@ -2114,7 +2189,7 @@ function renderPostPage(post, ctx, url, commentErrors = [], commentValues = {}) 
           </div>
           ${owner ? `<div class="owner-tools">
             <a class="button button-small button-ghost" href="${postUrl}/edit">编辑文章</a>
-            <form class="inline-form" method="post" action="${postUrl}/delete" onsubmit="return confirm('确定删除这篇文章吗？');">
+            <form class="inline-form" method="post" action="${postUrl}/delete" data-delete-post-form>
               ${csrfInput(ctx)}
               <button class="button button-small button-danger" type="submit">删除文章</button>
             </form>
@@ -2319,9 +2394,16 @@ async function handleRequest(req, res) {
     }, ctx);
   }
 
+  // 网站介绍首页：所有人可访问
   if (method === 'GET' && pathname === '/') {
+    return sendHtml(res, 200, renderIntro(ctx, url), ctx);
+  }
+
+  // 博客页：原首页内容，未登录用户只能查看介绍首页
+  if (method === 'GET' && pathname === '/blog') {
+    if (!currentUser(ctx)) return redirect(res, '/', ctx);
     const sorted = [...posts].sort((a, b) => new Date(b.updatedAt || b.createdAt) - new Date(a.updatedAt || a.createdAt));
-    return sendHtml(res, 200, renderHome({
+    return sendHtml(res, 200, renderBlog({
       list: sorted,
       ctx,
       url,
@@ -2593,16 +2675,18 @@ async function handleRequest(req, res) {
   }
 
   if (method === 'GET' && pathname === '/posts/new') {
-    const user = currentUser(ctx);
-    if (!user) return sendHtml(res, 401, renderError(ctx, url, 401, '请先登录', '登录后才能发布文章。'), ctx);
+    const user = requireLogin(ctx, res, url, '登录后才能发布文章。');
+    if (!user) return;
     return sendHtml(res, 200, renderEditor(ctx, url), ctx);
   }
 
   if (method === 'POST' && pathname === '/posts') {
     const user = currentUser(ctx);
     if (!user) return sendHtml(res, 401, renderError(ctx, url, 401, '请先登录', '登录后才能发布文章。'), ctx);
+    const isAuto = body.auto === '1';
     const result = validatePost(body);
     if (result.errors.length) {
+      if (isAuto) return sendJson(res, 400, { ok: false, error: result.errors.join(' ') }, ctx);
       return sendHtml(res, 400, renderEditor(ctx, url, null, result.errors, body), ctx);
     }
 
@@ -2618,7 +2702,9 @@ async function handleRequest(req, res) {
     };
     posts.push(post);
     persistPosts();
-    return redirect(res, `/posts/${encodeURIComponent(post.id)}?notice=created`, ctx);
+    const detailUrl = `/posts/${encodeURIComponent(post.id)}?notice=created`;
+    if (isAuto) return sendJson(res, 200, { ok: true, url: detailUrl }, ctx);
+    return redirect(res, detailUrl, ctx);
   }
 
   if (method === 'POST' && postLike) {
@@ -2732,7 +2818,7 @@ async function handleRequest(req, res) {
     likes = likes.filter((like) => like.postId !== deletedPostId);
     persistComments();
     persistLikes();
-    return redirect(res, '/?notice=deleted', ctx);
+    return redirect(res, '/blog?notice=deleted', ctx);
   }
 
   return sendHtml(res, 404, renderError(ctx, url, 404, '页面不存在', '你访问的页面没有找到。'), ctx);
