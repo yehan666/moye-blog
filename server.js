@@ -153,8 +153,19 @@ function writeJson(file, data) {
   fs.renameSync(tempFile, file);
 }
 
+// 导出文件仅在生成后保留 10 分钟，供下载落地使用，随后自动清理
+const EXPORT_TTL_MS = 10 * 60 * 1000;
+
+function removeExportFile(file) {
+  try {
+    fs.unlinkSync(file);
+  } catch {
+    // 忽略清理失败，避免影响主流程
+  }
+}
+
+// 清理所有过期导出文件（PDF 与元数据 JSON），启动与周期扫描时调用
 function cleanExpiredExports() {
-  const maxAge = 30 * 60 * 1000;
   const now = Date.now();
   let names = [];
   try {
@@ -165,15 +176,25 @@ function cleanExpiredExports() {
   names.forEach((name) => {
     const file = path.join(EXPORT_DIR, name);
     try {
-      if (now - fs.statSync(file).mtimeMs > maxAge) fs.unlinkSync(file);
+      if (now - fs.statSync(file).mtimeMs > EXPORT_TTL_MS) removeExportFile(file);
     } catch {
       // 忽略清理失败，避免影响主流程
     }
   });
 }
 
+// 精确清理：文件生成后按 TTL 定时删除 PDF 与元数据
+function scheduleExportCleanup(id) {
+  const timer = setTimeout(() => {
+    removeExportFile(path.join(EXPORT_DIR, `${id}.pdf`));
+    removeExportFile(path.join(EXPORT_DIR, `${id}.json`));
+  }, EXPORT_TTL_MS);
+  timer.unref();
+}
+
 cleanExpiredExports();
-setInterval(cleanExpiredExports, 10 * 60 * 1000).unref();
+// 兜底扫描：服务重启后丢失的定时器由它清理，周期与 TTL 一致
+setInterval(cleanExpiredExports, EXPORT_TTL_MS).unref();
 
 let users = readJson(USERS_FILE, []);
 let posts = readJson(POSTS_FILE, []);
@@ -574,22 +595,17 @@ function validateFitness(body) {
   };
 }
 
+// 全站统一时间格式：年、月、日、时、分（与健康页测量时间一致）
 function formatDate(iso) {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-  }).format(date);
-}
-
-// 健身记录时间：年、月、日、时、分
-function formatFitnessDate(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   const pad = (n) => String(n).padStart(2, '0');
   return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+// 保留别名，健康记录等既有调用继续可用
+function formatFitnessDate(iso) {
+  return formatDate(iso);
 }
 
 function hasDuplicateFitnessTime(userId, recordedAt, excludeId = null) {
@@ -617,6 +633,7 @@ const NOTICE_TEXT = {
   login: '登录成功，开始记录你的想法吧。',
   logout: '已登出，期待下次再见。',
   avatarUpdated: '头像已更新。',
+  profileUpdated: '个人信息已保存。',
   accountDeleted: '账号已注销，相关数据已永久删除。',
   created: '文章已发布。',
   updated: '文章已更新。',
@@ -647,7 +664,7 @@ function navHtml(ctx, active) {
   const user = currentUser(ctx);
   const identityChip = user ? avatarImageHtml(user, initialFor(user.username)) : '';
   const accountMenu = user
-    ? `<a class="user-chip ${user.avatar ? 'user-chip-avatar' : 'user-chip-initial'} ${active === 'account' ? 'active' : ''}" href="/account" title="账号设置：${escapeHtml(user.username)}" aria-label="账号设置">${identityChip}</a>
+    ? `<a class="user-chip ${user.avatar ? 'user-chip-avatar' : 'user-chip-initial'} ${active === 'settings' ? 'active' : ''}" href="/settings" title="设置：${escapeHtml(user.username)}" aria-label="设置">${identityChip}</a>
        <form class="inline-form" method="post" action="/logout">
          ${csrfInput(ctx)}
          <button class="link-button" type="submit">登出</button>
@@ -1016,19 +1033,28 @@ function fitnessMetricStatus(metric, value, record) {
   return number >= metric.normalMin && number <= metric.normalMax ? 'normal' : 'abnormal';
 }
 
-function buildFitnessChartSeries(records, metric) {
-  const width = 320;
-  const height = 108;
-  const plotLeft = 40;
-  const plotRight = width - 22;
-  const plotTop = 18;
-  const plotBottom = height - 22;
-  const plotWidth = plotRight - plotLeft;
-  const plotHeight = plotBottom - plotTop;
-  const hasNormal = Number.isFinite(metric.normalMin) && Number.isFinite(metric.normalMax);
+function buildFitnessChartSeries(records, metric, options = {}) {
+  const isExport = options.variant === 'export';
   const points = records
     .map((record) => ({ value: Number(record.metrics[metric.key]), at: record.recordedAt }))
     .filter((point) => Number.isFinite(point.value));
+
+  // 页面图表需在每个点上方标数值、横轴标日期，按点数动态拉宽避免拥挤；
+  // PDF 导出沿用固定的紧凑尺寸，保证 A4 双列排版不受影响。
+  const minStep = 38;
+  const plotLeft = isExport ? 40 : 40;
+  const plotRightPad = isExport ? 22 : 12;
+  const plotTop = isExport ? 18 : 30;
+  const plotBottomPad = isExport ? 22 : 32;
+  const height = isExport ? 108 : 152;
+  const width = isExport
+    ? 320
+    : Math.max(280, plotLeft + plotRightPad + Math.max(0, points.length - 1) * minStep);
+  const plotRight = width - plotRightPad;
+  const plotBottom = height - plotBottomPad;
+  const plotWidth = plotRight - plotLeft;
+  const plotHeight = plotBottom - plotTop;
+  const hasNormal = Number.isFinite(metric.normalMin) && Number.isFinite(metric.normalMax);
 
   const base = { width, height, plotLeft, plotRight, plotTop, plotBottom, plotWidth, plotHeight, hasNormal };
   if (!points.length) return { ...base, points: [], coords: [], min: 0, max: 1, span: 1 };
@@ -1092,18 +1118,23 @@ function fitnessChartSvg(records, metric) {
       <text x="${plotLeft - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="#778284">${escapeHtml(formatNumber(value))}</text>`;
   }).join('');
 
-  // 数据点 + 自定义悬浮提示（日期 / 数值），字号 12–13px
+  // 数据点：放大圆点并在其上方常驻显示数值；悬浮仍显示完整时间
   const measureText = (text) => [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 255 ? 13 : 7.2), 0);
-  const dots = coords.map((c) => {
+  const dots = coords.map((c, index) => {
     const dateText = formatFitnessDate(c.at);
     const valueText = `${formatNumber(c.value)}${metric.unit || ''}`;
+    // 标题已显示单位，节点上只标数值，避免标签过长相互遮挡
+    const labelText = formatNumber(c.value);
+    const labelAnchor = index === 0 ? 'start' : (index === coords.length - 1 ? 'end' : 'middle');
+    const labelX = index === 0 ? c.x - 3 : (index === coords.length - 1 ? c.x + 3 : c.x);
     const boxW = Math.min(width - 8, Math.max(measureText(dateText), measureText(valueText) + 34) + 18);
     const boxH = 34;
     const boxX = Math.max(4, Math.min(width - 4 - boxW, c.x - boxW / 2));
     const boxY = c.y > boxH + 14 ? c.y - boxH - 8 : c.y + 10;
     return `<g class="fitness-point" tabindex="0">
-      <circle class="fitness-hit" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="10"></circle>
-      <circle class="fitness-dot" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4.2"></circle>
+      <circle class="fitness-hit" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="13"></circle>
+      <circle class="fitness-dot" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="5.2"></circle>
+      <text class="fitness-value" x="${labelX.toFixed(1)}" y="${(c.y - 10).toFixed(1)}" text-anchor="${labelAnchor}" font-size="9" fill="#15534f" stroke="#fff" stroke-width="2" paint-order="stroke">${escapeHtml(labelText)}</text>
       <g class="fitness-tooltip" transform="translate(${boxX.toFixed(1)},${boxY.toFixed(1)})">
         <rect width="${boxW.toFixed(1)}" height="${boxH}" rx="6" fill="rgba(24,32,40,0.92)"></rect>
         <text x="9" y="14" font-size="12" fill="#e8eef2">${escapeHtml(dateText)}</text>
@@ -1112,18 +1143,27 @@ function fitnessChartSvg(records, metric) {
     </g>`;
   }).join('');
 
-  // 横轴：首、尾日期与对应数据点中心对齐
-  const axisDate = (iso) => {
+  // 横轴：每个数据点都标注日期；同一天的多次记录附加具体时间以区分
+  const axisDate = (iso, index) => {
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) return '';
-    return `${date.getMonth() + 1}/${date.getDate()}`;
+    const day = `${date.getMonth() + 1}/${date.getDate()}`;
+    if (index === 0) return day;
+    const prev = new Date(coords[index - 1].at);
+    if (prev.getFullYear() === date.getFullYear() && prev.getMonth() === date.getMonth()
+      && prev.getDate() === date.getDate()) {
+      return `${day} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    }
+    return day;
   };
-  const axisLabels = coords.length === 1
-    ? `<text x="${coords[0].x.toFixed(1)}" y="${height - 5}" text-anchor="middle" font-size="9" fill="#778284">${escapeHtml(axisDate(coords[0].at))}</text>`
-    : `<text x="${coords[0].x.toFixed(1)}" y="${height - 5}" text-anchor="middle" font-size="9" fill="#778284">${escapeHtml(axisDate(coords[0].at))}</text>
-       <text x="${coords[coords.length - 1].x.toFixed(1)}" y="${height - 5}" text-anchor="middle" font-size="9" fill="#778284">${escapeHtml(axisDate(coords[coords.length - 1].at))}</text>`;
+  const axisLabels = coords.map((c, index) => {
+    const anchor = index === 0 ? 'start' : (index === coords.length - 1 ? 'end' : 'middle');
+    const x = index === 0 ? c.x - 3 : (index === coords.length - 1 ? c.x + 3 : c.x);
+    return `<text x="${x.toFixed(1)}" y="${height - 9}" text-anchor="${anchor}" font-size="9" fill="#5c6a6d">${escapeHtml(axisDate(c.at, index))}</text>`;
+  }).join('');
 
-  return `<svg class="fitness-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(metric.label)}趋势图，单位${escapeHtml(metric.unit || '无')}">
+  // 点数多时 SVG 保持固有宽度，由容器横向滚动，避免标签被压缩重叠
+  return `<div class="fitness-chart-scroll"><svg class="fitness-chart-svg" style="width:max(100%, ${width}px); max-width:${Math.max(width, 420)}px; margin:0 auto" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(metric.label)}趋势图，单位${escapeHtml(metric.unit || '无')}">
     ${normalBand}
     ${axisTicks}
     <line x1="${plotLeft}" y1="${plotBottom}" x2="${plotRight}" y2="${plotBottom}" stroke="#ded8cb" stroke-width="1"></line>
@@ -1131,7 +1171,7 @@ function fitnessChartSvg(records, metric) {
     ${line}
     ${dots}
     ${axisLabels}
-  </svg>`;
+  </svg></div>`;
 }
 
 function fitnessExportData(ctx) {
@@ -1151,7 +1191,7 @@ function fitnessExportData(ctx) {
   }));
   const series = {};
   for (const metric of FITNESS_METRICS) {
-    const chart = buildFitnessChartSeries(records, metric);
+    const chart = buildFitnessChartSeries(records, metric, { variant: 'export' });
     series[metric.key] = chart.points.length
       ? {
           width: chart.width,
@@ -1235,22 +1275,37 @@ function exportChartSvg(series, metric) {
   const line = points.length === 1
     ? `<line x1="${plotLeft}" y1="${points[0].y.toFixed(1)}" x2="${plotRight}" y2="${points[0].y.toFixed(1)}" stroke="#00aeec" stroke-width="2" stroke-linecap="round"></line>`
     : `<polyline points="${points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}" fill="none" stroke="#00aeec" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></polyline>`;
-  const dots = points.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2" fill="#00aeec" stroke="#fff" stroke-width="1"></circle>`).join('');
+  // 与页面图表一致：放大圆点并在每个点上方常驻显示数值（标题已带单位）
+  const dots = points.map((p, index) => {
+    const anchor = index === 0 ? 'start' : (index === points.length - 1 ? 'end' : 'middle');
+    const labelX = index === 0 ? p.x - 2 : (index === points.length - 1 ? p.x + 2 : p.x);
+    return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.2" fill="#00aeec" stroke="#fff" stroke-width="1.2"></circle>
+      <text x="${labelX.toFixed(1)}" y="${(p.y - 8).toFixed(1)}" text-anchor="${anchor}" font-size="9" fill="#15534f" stroke="#fff" stroke-width="2" paint-order="stroke">${escapeHtml(formatNumber(p.value))}</text>`;
+  }).join('');
   const axisTicks = [0, 0.5, 1].map((ratio) => {
     const value = min + span * ratio;
     const y = yAt(value);
     return `<line x1="${plotLeft}" y1="${y.toFixed(1)}" x2="${plotRight}" y2="${y.toFixed(1)}" stroke="#ded8cb" stroke-width="1" stroke-dasharray="3 4"></line>
       <text x="${plotLeft - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="11" fill="#5c6a6d">${tickText(value)}</text>`;
   }).join('');
-  const axisDate = (iso) => {
+  // 横轴：每个数据点都标注日期，同一天多次记录附加时间区分，首尾向内对齐
+  const axisDate = (iso, index) => {
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) return '';
-    return `${date.getMonth() + 1}/${date.getDate()}`;
+    const day = `${date.getMonth() + 1}/${date.getDate()}`;
+    if (index === 0) return day;
+    const prev = new Date(points[index - 1].at);
+    if (prev.getFullYear() === date.getFullYear() && prev.getMonth() === date.getMonth()
+      && prev.getDate() === date.getDate()) {
+      return `${day} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    }
+    return day;
   };
-  const axisLabels = points.length === 1
-    ? `<text x="${points[0].x.toFixed(1)}" y="${height - 4}" text-anchor="middle" font-size="10" fill="#5c6a6d">${escapeHtml(axisDate(points[0].at))}</text>`
-    : `<text x="${points[0].x.toFixed(1)}" y="${height - 4}" text-anchor="middle" font-size="10" fill="#5c6a6d">${escapeHtml(axisDate(points[0].at))}</text>
-       <text x="${points[points.length - 1].x.toFixed(1)}" y="${height - 4}" text-anchor="middle" font-size="10" fill="#5c6a6d">${escapeHtml(axisDate(points[points.length - 1].at))}</text>`;
+  const axisLabels = points.map((p, index) => {
+    const anchor = index === 0 ? 'start' : (index === points.length - 1 ? 'end' : 'middle');
+    const x = index === 0 ? p.x - 2 : (index === points.length - 1 ? p.x + 2 : p.x);
+    return `<text x="${x.toFixed(1)}" y="${height - 4}" text-anchor="${anchor}" font-size="9" fill="#5c6a6d">${escapeHtml(axisDate(p.at, index))}</text>`;
+  }).join('');
 
   return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(metric.label)}趋势图">
     ${normalBand}
@@ -1277,7 +1332,7 @@ const FITNESS_REPORT_CSS = `
   .fitness-export-group { margin-bottom: 12px; }
   .fitness-export-group > h3 { margin: 0 0 6px; font-size: 13px; color: #15534f; }
   .fitness-export-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .fitness-export-grid.is-single { grid-template-columns: minmax(0, 320px); }
+  /* 单图分组沿用同一两列网格，卡片自然占第一列，宽度与其他分组左列一致 */
   .fitness-export-chart { padding: 8px; border: 1px solid #d7dedc; border-radius: 8px; break-inside: avoid; }
   .fitness-export-chart h4 { margin: 0 0 4px; font-size: 12px; }
   .fitness-export-range { margin: 0 0 4px; color: #667578; font-size: 9px; }
@@ -1308,10 +1363,12 @@ function renderFitnessReportHtml(data, options) {
     if (options.end) to = new Date(`${options.end}T23:59:59`).getTime();
     rangeLabel = `${options.start || '最早'} 至 ${options.end || '最新'}`;
   }
-  const records = data.records.filter((record) => {
+  const recordsInOrder = data.records.filter((record) => {
     const time = new Date(record.recordedAt).getTime();
     return Number.isFinite(time) && time >= from && time <= to;
   });
+  // 与健康页面「记录列表」一致：最新记录在前
+  const records = recordsInOrder.slice().reverse();
 
   const sections = [];
   if (options.scope !== 'records') {
@@ -1322,7 +1379,7 @@ function renderFitnessReportHtml(data, options) {
         .map((metric) => ({ metric, series: data.series[metric.key] })),
     })).filter((group) => group.items.length);
     if (groups.length) {
-      const latest = records.length ? records[records.length - 1].bodyType : '';
+      const latest = records.length ? records[0].bodyType : '';
       sections.push({ type: 'charts', title: '指标趋势', groups, latestBodyType: latest || '未记录' });
     }
   }
@@ -1339,7 +1396,7 @@ function renderFitnessReportHtml(data, options) {
       body += section.groups.map((group) => `
         <div class="fitness-export-group">
           <h3>${escapeHtml(group.title)}</h3>
-          <div class="fitness-export-grid${group.items.length === 1 && group.title === '体型分析' ? ' is-single' : ''}">
+          <div class="fitness-export-grid">
             ${group.items.map((item) => `
               <div class="fitness-export-chart">
                 <h4>${escapeHtml(item.metric.label)}${item.metric.unit ? `（${escapeHtml(item.metric.unit)}）` : ''}</h4>
@@ -1462,7 +1519,7 @@ function fitnessPanelPieces(ctx, url, values = {}, editing = null, errors = []) 
           ${metric.range ? `<div class="fitness-chart-range-note">正常参考：${escapeHtml(metric.range)}</div>` : ''}
           ${fitnessChartSvg(records, metric)}
         </div>`).join('');
-      return `<details class="fitness-chart-group fitness-collapsible" data-fitness-collapse${records.length ? ' open' : ''}>
+      return `<details class="fitness-chart-group fitness-collapsible" data-fitness-collapse>
         <summary class="fitness-group-title">${escapeHtml(category.label)}</summary>
         <div class="fitness-bodytype-card">
           <span>最近体型</span>
@@ -1477,9 +1534,9 @@ function fitnessPanelPieces(ctx, url, values = {}, editing = null, errors = []) 
         ${metric.range ? `<div class="fitness-chart-range-note">正常参考：${escapeHtml(metric.range)}</div>` : ''}
         ${fitnessChartSvg(records, metric)}
       </div>`).join('');
-    return `<details class="fitness-chart-group fitness-collapsible" data-fitness-collapse${records.length ? ' open' : ''}>
+    return `<details class="fitness-chart-group fitness-collapsible" data-fitness-collapse>
       <summary class="fitness-group-title">${escapeHtml(category.label)}</summary>
-      <div class="fitness-chart-grid">${items}</div>
+      <div class="fitness-chart-grid fitness-chart-grid-stacked">${items}</div>
     </details>`;
   }).join('');
 
@@ -1747,46 +1804,98 @@ function renderAccount(ctx, url, errors = []) {
   const postCount = posts.filter((post) => post.authorId === user.id).length;
   const commentCount = comments.filter((comment) => comment.authorId === user.id).length;
   const likeCount = likes.filter((like) => like.userId === user.id).length;
+  const fitnessCount = fitnessRecords.filter((record) => record.userId === user.id).length;
   const avatarHtml = avatarImageHtml(user, initialFor(user.username));
+  const gender = user.gender === 'male' || user.gender === 'female' || user.gender === 'other' ? user.gender : '';
+  const birthday = /^\d{4}-\d{2}-\d{2}$/.test(user.birthday || '') ? user.birthday : '';
 
   return layout({
-    title: '账号',
+    title: '设置',
     ctx,
     url,
-    active: 'account',
+    active: 'settings',
     content: `
-      <section class="form-shell account-shell">
+      <section class="form-shell settings-shell">
         <div class="form-heading">
-          <span class="eyebrow">ACCOUNT</span>
-          <h1>账号设置</h1>
-          <p>查看账号信息，或永久注销账号。</p>
+          <span class="eyebrow">SETTINGS</span>
+          <h1>设置</h1>
+          <p>管理你的个人信息与账号。</p>
         </div>
 
         ${errorsHtml(errors)}
 
-        <div class="account-card">
-          <div class="account-avatar">${avatarHtml}</div>
-          <div class="account-info">
-            <div class="account-name-row">
-              <strong>${escapeHtml(user.username)}</strong>
-              <form class="avatar-form" method="post" action="/account/avatar" data-avatar-form>
+        <div class="settings-layout">
+          <nav class="settings-nav" aria-label="设置分区">
+            <a class="settings-nav-item active" href="/settings#account" aria-current="page">账号设置</a>
+          </nav>
+          <div class="settings-content">
+            <section class="settings-section" id="account">
+              <form class="account-card settings-form" method="post" action="/settings/profile">
+                ${csrfInput(ctx)}
+                <div class="account-card-main">
+                  <div class="account-avatar">${avatarHtml}</div>
+                  <div class="account-info">
+                    <div class="account-name-row">
+                      <strong>${escapeHtml(user.username)}</strong>
+                      <button class="avatar-upload" type="button" title="上传头像" data-avatar-trigger>上传头像</button>
+                      <button class="account-delete-button" type="button" data-account-delete-trigger>注销</button>
+                    </div>
+                    <span>注册于 ${escapeHtml(formatDate(user.createdAt))}</span>
+                  </div>
+                </div>
+                <div class="account-personal">
+                  <div class="profile-rows">
+                    <div class="profile-row">
+                      <span class="profile-label">邮箱</span>
+                      <div class="profile-control">
+                        <input type="email" name="email" value="${escapeHtml(user.email)}" placeholder="请输入邮箱地址" data-profile-field>
+                      </div>
+                    </div>
+                    <div class="profile-row">
+                      <span class="profile-label">性别</span>
+                      <div class="profile-control">
+                        <div class="gender-group" data-gender-group>
+                          <button type="button" class="gender-option${gender === 'male' ? ' active' : ''}" data-gender="male">男</button>
+                          <button type="button" class="gender-option${gender === 'female' ? ' active' : ''}" data-gender="female">女</button>
+                          <button type="button" class="gender-option${gender === '' || gender === 'other' ? ' active' : ''}" data-gender="">保密</button>
+                        </div>
+                        <input type="hidden" name="gender" value="${gender === 'other' ? '' : gender}" data-profile-field>
+                      </div>
+                    </div>
+                    <div class="profile-row">
+                      <span class="profile-label">出生日期</span>
+                      <div class="profile-control">
+                        <div class="birthday-field">
+                          <input type="text" class="birthday-display" value="${escapeHtml(birthday)}" placeholder="YYYY-MM-DD" data-birthday-display readonly>
+                          <button type="button" class="birthday-trigger" data-birthday-trigger aria-label="选择生日">📅</button>
+                        </div>
+                        <input type="date" name="birthday" value="${escapeHtml(birthday)}" data-profile-field hidden>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </form>
+
+              <section class="footprint-card">
+                <h3 class="settings-form-title">足迹</h3>
+                <div class="footprint-stats">
+                  <div><b>${postCount}</b><span>篇文章</span></div>
+                  <div><b>${commentCount}</b><span>条评论</span></div>
+                  <div><b>${likeCount}</b><span>次点赞</span></div>
+                  <div><b>${fitnessCount}</b><span>条健康记录</span></div>
+                </div>
+              </section>
+
+              <form class="avatar-form" method="post" action="/settings/avatar" data-avatar-form hidden>
                 ${csrfInput(ctx)}
                 <input type="hidden" name="avatar" data-avatar-value>
-                <label class="avatar-upload" title="上传头像">上传头像<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-avatar-file hidden></label>
+                <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-avatar-file hidden>
               </form>
-              <form class="account-delete-form" method="post" action="/account/delete" data-delete-account-form>
+              <form class="account-delete-form" method="post" action="/settings/delete" data-delete-account-form hidden>
                 ${csrfInput(ctx)}
                 <input type="hidden" name="password" data-delete-password>
-                <button class="account-delete-button" type="submit">注销</button>
               </form>
-            </div>
-            <span>${escapeHtml(user.email)}</span>
-            <span>注册于 ${escapeHtml(formatDate(user.createdAt))}</span>
-          </div>
-          <div class="account-stats">
-            <div><b>${postCount}</b><span>篇文章</span></div>
-            <div><b>${commentCount}</b><span>条评论</span></div>
-            <div><b>${likeCount}</b><span>次点赞</span></div>
+            </section>
           </div>
         </div>
       </section>`,
@@ -2114,6 +2223,7 @@ async function handleRequest(req, res) {
       .slice(0, 120) || '健康记录.pdf';
     fs.writeFileSync(path.join(EXPORT_DIR, `${id}.pdf`), buffer);
     writeJson(path.join(EXPORT_DIR, `${id}.json`), { filename, createdAt: new Date().toISOString() });
+    scheduleExportCleanup(id);
     return sendJson(res, 200, {
       ok: true,
       url: `/fitness/export/pdf/${id}`,
@@ -2273,13 +2383,68 @@ async function handleRequest(req, res) {
     return redirect(res, '/?notice=logout', ctx);
   }
 
+  // 旧账号入口兼容：跳转到统一的设置页
   if (method === 'GET' && pathname === '/account') {
-    const user = requireLogin(ctx, res, url, '登录后才能查看账号信息。');
+    return redirect(res, '/settings', ctx);
+  }
+
+  if (method === 'GET' && pathname === '/settings') {
+    const user = requireLogin(ctx, res, url, '登录后才能查看设置。');
     if (!user) return;
     return sendHtml(res, 200, renderAccount(ctx, url), ctx);
   }
 
-  if (method === 'POST' && pathname === '/account/avatar') {
+  if (method === 'POST' && pathname === '/settings/profile') {
+    const user = requireLogin(ctx, res, url, '登录后才能修改个人信息。');
+    if (!user) return;
+
+    // 自动保存（前端 change 事件）返回 JSON，不触发页面跳转；普通表单提交维持重定向兼容
+    const isAuto = body.auto === '1';
+    const fail = (message) => (isAuto
+      ? sendJson(res, 400, { ok: false, error: message }, ctx)
+      : sendHtml(res, 400, renderAccount(ctx, url, [message]), ctx));
+
+    // body 中的字段缺省时沿用当前值，便于只提交单个字段的自动保存
+    const email = String(body.email !== undefined ? body.email : user.email).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return fail('请输入有效的邮箱地址。');
+    }
+    if (users.some((item) => item.id !== user.id && item.email === email)) {
+      return fail('该邮箱已被其他账号使用，请换一个试试。');
+    }
+
+    const gender = String(body.gender !== undefined ? body.gender : user.gender || '');
+    if (gender && gender !== 'male' && gender !== 'female' && gender !== 'other') {
+      return fail('性别选项无效。');
+    }
+    const birthday = String(body.birthday !== undefined ? body.birthday : user.birthday || '');
+    if (birthday) {
+      const match = birthday.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (!match) {
+        return fail('生日格式不正确，请使用 YYYY-MM-DD。');
+      }
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      const day = Number(match[3]);
+      const date = new Date(Date.UTC(year, month - 1, day));
+      if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+        return fail('生日日期不存在，请重新选择。');
+      }
+      if (date.getTime() > Date.now()) {
+        return fail('生日不能晚于今天。');
+      }
+    }
+
+    user.email = email;
+    user.gender = gender;
+    user.birthday = birthday;
+    persistUsers();
+    return isAuto
+      ? sendJson(res, 200, { ok: true }, ctx)
+      : redirect(res, '/settings?notice=profileUpdated#account', ctx);
+  }
+
+  if (method === 'POST' && pathname === '/settings/avatar') {
     const user = requireLogin(ctx, res, url, '登录后才能上传头像。');
     if (!user) return;
 
@@ -2299,10 +2464,10 @@ async function handleRequest(req, res) {
 
     user.avatar = avatar;
     persistUsers();
-    return redirect(res, '/account?notice=avatarUpdated', ctx);
+    return redirect(res, '/settings?notice=avatarUpdated#account', ctx);
   }
 
-  if (method === 'POST' && pathname === '/account/delete') {
+  if (method === 'POST' && pathname === '/settings/delete') {
     const user = requireLogin(ctx, res, url, '登录后才能注销账号。');
     if (!user) return;
 

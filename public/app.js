@@ -43,6 +43,90 @@
     });
   }
 
+  // 个人信息自动保存：邮箱/性别/生日变更即刻提交，无需点击保存按钮
+  const profileForm = document.querySelector('.account-card.settings-form');
+  if (profileForm) {
+    const csrfInput = profileForm.querySelector('input[name="csrf"]');
+    const genderInput = profileForm.querySelector('input[name="gender"]');
+    const birthdayInput = profileForm.querySelector('input[name="birthday"]');
+    const emailInput = profileForm.querySelector('input[name="email"]');
+    const birthdayDisplay = profileForm.querySelector('[data-birthday-display]');
+    const birthdayTrigger = profileForm.querySelector('[data-birthday-trigger]');
+    profileForm.addEventListener('submit', (event) => event.preventDefault());
+
+    const saveProfile = async () => {
+      if (!genderInput || !birthdayInput || !emailInput || !csrfInput) return;
+      try {
+        const fields = new URLSearchParams({
+          csrf: csrfInput.value,
+          auto: '1',
+          email: emailInput.value,
+          gender: genderInput.value,
+          birthday: birthdayInput.value,
+        });
+        const response = await fetch('/settings/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: fields.toString(),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.ok) {
+          window.alert(payload.error || '保存失败，请刷新页面后重试。');
+        }
+      } catch {
+        window.alert('保存失败，请检查网络后重试。');
+      }
+    };
+
+    // 性别按钮组：点击即选中并自动保存
+    const genderGroup = profileForm.querySelector('[data-gender-group]');
+    if (genderGroup && genderInput) {
+      genderGroup.addEventListener('click', (event) => {
+        const option = event.target.closest('[data-gender]');
+        if (!option) return;
+        genderInput.value = option.dataset.gender;
+        genderGroup.querySelectorAll('[data-gender]').forEach((el) => {
+          el.classList.toggle('active', el === option);
+        });
+        saveProfile();
+      });
+    }
+
+    // 生日：点击日历图标唤起原生日期选择，选择后同步显示文本（YYYY-MM-DD）并自动保存
+    if (birthdayTrigger && birthdayInput) {
+      birthdayTrigger.addEventListener('click', () => {
+        if (typeof birthdayInput.showPicker === 'function') birthdayInput.showPicker();
+        else birthdayInput.click();
+      });
+      birthdayInput.addEventListener('change', () => {
+        if (birthdayDisplay) birthdayDisplay.value = birthdayInput.value;
+      });
+    }
+
+    profileForm.querySelectorAll('[data-profile-field]').forEach((field) => {
+      field.addEventListener('change', saveProfile);
+    });
+  }
+
+  // 账号卡片内的触发按钮：转发到隐藏的头像/注销表单，避免嵌套 form
+  const avatarTrigger = document.querySelector('[data-avatar-trigger]');
+  if (avatarTrigger) {
+    avatarTrigger.addEventListener('click', () => {
+      const form = document.querySelector('[data-avatar-form]');
+      const file = form && form.querySelector('[data-avatar-file]');
+      if (file) file.click();
+    });
+  }
+
+  const deleteTrigger = document.querySelector('[data-account-delete-trigger]');
+  if (deleteTrigger) {
+    deleteTrigger.addEventListener('click', () => {
+      const form = document.querySelector('[data-delete-account-form]');
+      if (form && typeof form.requestSubmit === 'function') form.requestSubmit();
+      else if (form) form.submit();
+    });
+  }
+
   const avatarForm = document.querySelector('[data-avatar-form]');
   if (avatarForm) {
     const fileInput = avatarForm.querySelector('[data-avatar-file]');
