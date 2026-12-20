@@ -45,7 +45,7 @@
 ## 运行
 
 ```powershell
-cd "<project-dir>"
+cd "<项目目录>"
 npm start
 ```
 
@@ -79,7 +79,7 @@ npm start
 
 ```text
 http://localhost:3000
-http://<local-ip>:3000
+http://<本机IP>:3000
 ```
 
 第二个地址供同一局域网设备使用；DHCP 重新分配地址后需要以实际本机 IP 为准。
